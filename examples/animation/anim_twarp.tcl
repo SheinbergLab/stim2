@@ -22,14 +22,26 @@
 #             Source (sampled | analytic: the same player on either model),
 #             Interp + Sample step (try linear at 50 ms to see the corners)
 #   Playback  Play / Pause / Restart / Jump now;  Rate;  Loop
-#   Jump      the scheduled jump: at landmark (turn | bottom) k, by D, with
-#             a blank; re-armed every pass
+#   Jump      one jump per pass, by D with a blank, triggered at landmark
+#             (turn | bottom) k, or by the next SACCADE onset
+#   Saccade gate  accept onsets within a tolerance of a direction
 #   Display   rod, pivot, ghost
+#
+# Saccade trigger: dserv's online detector (processors/saccade.c, turned on
+# with emSaccadeEnable on the dserv) publishes proc/saccade/event; this
+# script binds it with stim::bind (stimess), so stim2 must be linked to that
+# dserv (::dservhost, as under ESS). The handler records a gated onset and
+# the next frame jumps, swapTag'd {TWARP JUMP} so ESS logs its flip -- the
+# pattern of transsacc/displace_stim.tcl. twarp_late_draw N (ms) wins back a
+# frame of latency where stim2 has flip timestamps (not on a Mac).
 #
 # Console (the same procs the controls call):
 #   twarp_at_landmark turn 2 0.15 40     schedule (adds to the Jump panel's)
 #   twarp_at 2.0 -0.1 250                schedule at display time 2.0 s
 #   twarp_jump 0.1 40                    jump now
+#   twarp_set_jump 1 saccade turn 1 0.15 40   jump on the next saccade onset
+#   twarp_saccade_gate 0 30              ... only rightward (+-30 deg) ones
+#   twarp_late_draw 2                    draw 2 ms before the vblank
 #   twarp_events                         fired jumps as text
 #   twarp_log / twarp_save /tmp/r.dgz    per-frame log dg, for analysis after
 #
@@ -81,6 +93,17 @@ namespace eval twarp {
     variable panel_D  0.15
     variable panel_blank 40
     variable pending  {}      ;# this pass's armed events
+    variable panel_trigger landmark   ;# landmark | saccade
+    # saccade trigger (proc/saccade/event, dserv processors/saccade.c)
+    #   idle   not armed      armed  waiting for a gated onset
+    #   fire   the next frame jumps      done   fired this pass
+    variable sac_state  idle
+    variable sac_bound  0
+    variable sac_dir    0.0   ;# gate: onset direction (deg, 0 = right, 90 = up)
+    variable sac_tol    180.0 ;#       +- tolerance; 180 = any direction
+    variable sac_info   {}    ;# accepted onset: {t_sample t_onset amp dir peak dur ds_ts}
+    variable sac_seen   0     ;# events received (any kind)
+    variable sac_gated  0     ;# onsets rejected by the direction gate
     # display
     variable show_rod 1 ; variable show_pivot 1 ; variable show_ghost 0
     # log
@@ -198,10 +221,87 @@ proc twarp_jump { D {blank_ms 0} } {
     lappend twarp::pending [list -1.0 [expr {double($D)}] $blank_ms now]
 }
 
+# ============================================================
+# Saccade trigger: the jump fires on the first frame after an accepted
+# saccade ONSET (event 1 on proc/saccade/event: dserv's online detector,
+# enabled with emSaccadeEnable). As in transsacc/displace_stim.tcl, the
+# handler only RECORDS the onset; the frame driver applies the jump, so the
+# frame that carries it is known (and swapTag'd: ESS logs its flip). One
+# saccade jump per pass; each pass re-arms.
+#
+# The value is DSERV_DOUBLE[11], arriving base64 (dserv's wire form):
+#   {event t_sample t_onset from_h from_v h v amp dir peak_vel dur}
+# A plain list of 11 numbers also works (headless tests).
+# ============================================================
+proc twarp::decode_saccade { v } {
+    if { [llength $v] == 11 && [string is double -strict [lindex $v 0]] } {
+        return $v
+    }
+    if { [catch { binary decode base64 $v } bytes] } { return {} }
+    if { [binary scan $bytes d11 vals] != 1 } { return {} }
+    return $vals
+}
+
+proc twarp::on_saccade { v } {
+    variable sac_state
+    variable sac_seen
+    variable sac_dir
+    variable sac_tol
+    variable sac_gated
+    variable sac_info
+    incr sac_seen
+    set vals [decode_saccade $v]
+    if { [llength $vals] != 11 } return
+    lassign $vals ev t_sample t_onset from_h from_v h v_ amp dir peak dur
+    if { int($ev) != 1 || $sac_state ne "armed" } return
+    set d [expr {fmod(abs($dir - $sac_dir), 360.0)}]
+    if { $d > 180.0 } { set d [expr {360.0 - $d}] }
+    if { $d > $sac_tol } { incr sac_gated ; return }
+    # the datapoint's own dserv timestamp (us), for latency on dserv's clock
+    set ds_ts -1
+    catch { set ds_ts [lindex $::dsVals(proc/saccade/event) 2] }
+    set sac_info [list $t_sample $t_onset $amp $dir $peak $dur $ds_ts]
+    set sac_state fire
+}
+
+# subscribe once (needs stimess and a dserv link: ::dservhost)
+proc twarp_saccade_bind {} {
+    if { $twarp::sac_bound } { return 1 }
+    if { [catch { package require stimess }] } {
+        error "saccade trigger needs the stimess package"
+    }
+    set r [stim::bind proc/saccade/event {v} -mode event -handler ::twarp::on_saccade]
+    set twarp::sac_bound 1
+    return $r
+}
+
+# gate: onset direction within tol of dir (deg); tol 180 accepts any
+proc twarp_saccade_gate { dir tol } {
+    set twarp::sac_dir $dir
+    set twarp::sac_tol $tol
+    return
+}
+
+# stimLateDraw (ms before the vblank; 0 = off): draw late so an onset that
+# arrives mid-period still makes the next flip. Refused where stim2 has no
+# flip timestamps (a Mac) -- the error is returned, not raised.
+proc twarp_late_draw { ms } {
+    if { [info commands stimLateDraw] eq "" } { return "no stimLateDraw in this stim2" }
+    if { [catch { stimLateDraw $ms } err] } { return "late draw refused: $err" }
+    return [stimLateDraw]
+}
+
+proc twarp::tag { payload } {
+    if { [info commands swapTag] ne "" } { catch { swapTag $payload } }
+}
+
 # this pass's events: the Jump panel's (if on and valid) + the console's
 proc twarp_arm {} {
     set ev $twarp::schedule
-    if { $twarp::panel_on } {
+    set twarp::sac_state idle
+    if { $twarp::panel_on && $twarp::panel_trigger eq "saccade" } {
+        set twarp::sac_state armed
+    } elseif { $twarp::panel_on } {
         if { ![catch { twarp_landmark_time $twarp::panel_at $twarp::panel_k } t] } {
             lappend ev [list $t $twarp::panel_D $twarp::panel_blank \
                             "$twarp::panel_at$twarp::panel_k"]
@@ -246,6 +346,12 @@ proc twarp_update {} {
         set t 0.0 ; set tau 0.0
     }
 
+    # an accepted saccade onset (recorded by twarp::on_saccade): jump now
+    if { $twarp::sac_state eq "fire" } {
+        set twarp::sac_state done
+        lappend twarp::pending [list -1.0 $twarp::panel_D $twarp::panel_blank sac]
+    }
+
     # fire due events in order (a "now" jump is due at once)
     while { [llength $twarp::pending] } {
         set due -1
@@ -265,9 +371,18 @@ proc twarp_update {} {
         if { $blank > 0 } { set twarp::hide_until [expr {$now + $blank}] }
         set dx [expr {hypot($x1-$x0, $y1-$y0)}]
         lappend twarp::events [list $label $t $D $blank $dx $v0]
-        dl_append $twarp::log:ev_t  $now
-        dl_append $twarp::log:ev_D  $D
-        dl_append $twarp::log:ev_dx $dx
+        twarp::tag {TWARP JUMP}
+        # eye-side times for a saccade jump (-1 otherwise): t_onset/t_sample
+        # on the eye clock (s), ds_ts the event's dserv timestamp (us)
+        lassign {-1 -1 -1} ts to dts
+        if { $label eq "sac" } { lassign $twarp::sac_info ts to - - - - dts }
+        dl_append $twarp::log:ev_t       $now
+        dl_append $twarp::log:ev_D       $D
+        dl_append $twarp::log:ev_dx      $dx
+        dl_append $twarp::log:ev_label   $label
+        dl_append $twarp::log:ev_tsample $ts
+        dl_append $twarp::log:ev_tonset  $to
+        dl_append $twarp::log:ev_dsts    $dts
     }
 
     # blanks are whole frames; 0.5 ms slack so an edge flip adds none
@@ -285,16 +400,21 @@ proc twarp_update {} {
 
 # ============================================================
 # Log: one dg; per frame {frame (StimTimeF ms) t tau x y vis}, per fired
-# jump {ev_t (StimTimeF ms) ev_D (s) ev_dx (dva)}. Doubles: StimTimeF in ms
-# outgrows float32. Frame intervals: dl_diff twarp_log:frame
+# jump {ev_t (StimTimeF ms) ev_D (s) ev_dx (dva) ev_label (turn2, sac,
+# now, ...) ev_tsample ev_tonset (eye clock, s) ev_dsts (dserv us)}, the
+# last three -1 unless the jump was saccade-triggered. Doubles: StimTimeF in
+# ms outgrows float32. Frame intervals: dl_diff twarp_log:frame
 # ============================================================
 proc twarp_log_reset {} {
     set g $twarp::log
     if { [dg_exists $g] } { dg_delete $g }
     dg_create $g
     set twarp::events {}
-    foreach c {frame t tau x y ev_t ev_D ev_dx} { dl_set $g:$c [dl_dlist] }
+    foreach c {frame t tau x y ev_t ev_D ev_dx ev_tsample ev_tonset ev_dsts} {
+        dl_set $g:$c [dl_dlist]
+    }
     dl_set $g:vis [dl_ilist]
+    dl_set $g:ev_label [dl_slist]
 }
 proc twarp_log {} { return $twarp::log }
 proc twarp_save { path } { dg_write $twarp::log $path ; return $path }
@@ -342,19 +462,30 @@ proc twarp_set_playback { rate loop } {
 }
 proc twarp_get_playback { args } { dict create rate $twarp::rate loop $twarp::loop }
 
-# the Jump panel: takes effect at the next pass (or Restart)
-proc twarp_set_jump { on at k D blank_ms } {
-    set twarp::panel_on    $on
-    set twarp::panel_at    $at
-    set twarp::panel_k     [expr {int($k)}]
-    set twarp::panel_D     $D
-    set twarp::panel_blank [expr {int($blank_ms)}]
+# the Jump panel. A landmark jump takes effect at the next pass (or
+# Restart); switching to the saccade trigger subscribes and arms at once.
+proc twarp_set_jump { on trigger at k D blank_ms } {
+    set twarp::panel_on      $on
+    set twarp::panel_trigger $trigger
+    set twarp::panel_at      $at
+    set twarp::panel_k       [expr {int($k)}]
+    set twarp::panel_D       $D
+    set twarp::panel_blank   [expr {int($blank_ms)}]
+    if { $on && $trigger eq "saccade" } {
+        twarp_saccade_bind
+        if { $twarp::sac_state eq "idle" } { set twarp::sac_state armed }
+    } else {
+        set twarp::sac_state idle
+    }
     return
 }
 proc twarp_get_jump { args } {
-    dict create on $twarp::panel_on at $twarp::panel_at k $twarp::panel_k \
+    dict create on $twarp::panel_on trigger $twarp::panel_trigger \
+        at $twarp::panel_at k $twarp::panel_k \
         D $twarp::panel_D blank_ms $twarp::panel_blank
 }
+
+proc twarp_get_gate { args } { dict create dir $twarp::sac_dir tol $twarp::sac_tol }
 
 proc twarp_set_display { rod pivot ghost } {
     set twarp::show_rod $rod ; set twarp::show_pivot $pivot ; set twarp::show_ghost $ghost
@@ -375,7 +506,7 @@ if { [llength [info commands workspace::setup]] } {
         source     {choice {sampled analytic} sampled "Source"}
         interp     {choice {hermite linear} hermite "Interp"}
         dt_ms      {choice {2 5 17 50} 5 "Sample step (ms)"}
-    } -adjusters {twarp_actions twarp_playback twarp_jumppanel twarp_display} \
+    } -adjusters {twarp_actions twarp_playback twarp_jumppanel twarp_gate twarp_display} \
       -label "Pendulum time warp"
 
     workspace::adjuster twarp_actions {
@@ -391,12 +522,18 @@ if { [llength [info commands workspace::setup]] } {
     } -target {} -proc twarp_set_playback -getter twarp_get_playback -label "Clock"
 
     workspace::adjuster twarp_jumppanel {
-        on       {bool 1 "Scheduled jump"}
+        on       {bool 1 "Jump each pass"}
+        trigger  {choice {landmark saccade} landmark "Trigger"}
         at       {choice {turn bottom} turn "At landmark"}
         k        {int 1 10 1 2 "Landmark #"}
         D        {float -0.4 0.4 0.01 0.15 "Jump D" s}
         blank_ms {int 0 500 10 40 "Blank" ms}
     } -target {} -proc twarp_set_jump -getter twarp_get_jump -label "Jump"
+
+    workspace::adjuster twarp_gate {
+        dir {float -180 180 5 0 "Saccade direction" deg}
+        tol {float 5 180 5 180 "Tolerance (180 = any)" deg}
+    } -target {} -proc twarp_saccade_gate -getter twarp_get_gate -label "Saccade gate"
 
     workspace::adjuster twarp_display {
         rod   {bool 1 "Rod"}
