@@ -63,6 +63,12 @@
 #                      degrees, or off
 #       -touch         with -render, draw the touchscreen presses (ESS TOUCH
 #                      events) as rings
+#       -inputs        with -render, draw the inputs the session declared
+#                      (touch, the dial's cursor, the stick, the d-pad,
+#                      buttons, roam, the sling) as the live mirror does:
+#                      discs and trails on the screen, gauges along the
+#                      bottom (tools/lib/inputlay.tcl); with touch among
+#                      them -touch is not needed
 #       -geometry HX,HY[,HZ]  the rig's half-screen degrees (and refresh) for
 #                      a file without ess/screen_* records; overrides them
 #                      when the file has them
@@ -129,6 +135,7 @@ set opt(fps)     ""
 set opt(gap_given) 0
 set opt(eye)     auto
 set opt(touch)   0
+set opt(inputs)  0
 set opt(blend)   1
 set opt(geometry) ""
 set opt(bg)      ""
@@ -142,7 +149,7 @@ set opt(stim2)   ""
 
 if {[llength $argv] < 1} {
     puts stderr "usage: dlsh replay.tcl FILE.ess ?-host H? ?-port P? ?-live? ?-trial N | -trials A-B?\
- ?-speed X? ?-gap S? ?-stream NAME ...? ?-dry? ?-verbose? ?-render OUT? ?-each? ?-fps F? ?-noblend? ?-crf N? ?-eye MODE? ?-touch? ?-geometry HX,HY[,HZ]? ?-bg R,G,B?\
+ ?-speed X? ?-gap S? ?-stream NAME ...? ?-dry? ?-verbose? ?-render OUT? ?-each? ?-fps F? ?-noblend? ?-crf N? ?-eye MODE? ?-touch? ?-inputs? ?-geometry HX,HY[,HZ]? ?-bg R,G,B?\
  ?-launch ?-keep? ?-size WxH? ?-stim2 PATH??"
     exit 2
 }
@@ -178,6 +185,7 @@ while {[llength $args]} {
         -eye     { set opt(eye)   [lindex $args 0]; set args [lrange $args 1 end]
                    if {$opt(eye) ni {auto analog video degrees off}} { puts stderr "-eye wants auto|analog|video|degrees|off"; exit 2 } }
         -touch   { set opt(touch) 1 }
+        -inputs  { set opt(inputs) 1 }
         -stream  { lappend opt(streams) [lindex $args 0]; set args [lrange $args 1 end] }
         -dry     { set opt(dry) 1 }
         -verbose { set opt(verbose) 1 }
@@ -224,7 +232,7 @@ run {
     set S [replay::load $path -streams $opt(streams) -geometry $opt(geometry) -bg $opt(bg)]
     set P [replay::plan $S -trials $opt(trial) -render $opt(render) -each $opt(each) \
                -fps $opt(fps) -blend $opt(blend) -gap [expr {$opt(gap_given) ? $opt(gap) : ""}] \
-               -eye $opt(eye) -touch $opt(touch)]
+               -eye $opt(eye) -touch $opt(touch) -inputs $opt(inputs)]
     if {$opt(render) ne "" && $opt(dumpplan) ne ""} { replay::dumpplan $P $opt(dumpplan) }
 }
 foreach v {script script_path libs stimdg stimdg_b64 bind_names obs_note counts hashed eye_recs gazewin_sources} {
@@ -275,7 +283,10 @@ if {$opt(render) ne ""} {
     } elseif {[llength $eye_recs] && $opt(eye) eq "off"} {
         puts "  gaze    off (-eye off)"
     }
-    if {$opt(touch)} { puts "  touch   $n_touch presses" }
+    if {$opt(touch)} { puts "  touch   $n_touch presses[expr {$opt(inputs) && $n_inputs ? " (drawn with the inputs)" : ""}]" }
+    if {$opt(inputs)} {
+        puts "  inputs  [expr {$inputs_decl eq "" ? "none declared in the file" : "[join [lsort [dict keys [dict get $inputs_decl inputs]]] {, }]: $n_inputs records"}]"
+    }
     if {$fps > 60} {
         puts "  NOTE: QuickTime Player plays movies above 60 fps in slow motion after the\
  first seconds (browsers and mrv2 play them right); -fps 60 makes a copy for it"

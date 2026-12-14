@@ -40,11 +40,17 @@
 #                                      ARRIVED clock); GEOM {w h halfx
 #                                      halfy} the rig's screen
 #   inputlay::hide_cmd                 hides every in_* item
+#   inputlay::clear_cmd                deletes every in_* item
+#   inputlay::datapoints VALUE         the datapoints a declaration names
+#                                      (streams, sides, config), changing
+#                                      nothing
 #   inputlay::has_stream DP            an input reads DP
 #   inputlay::reset                    forget the samples (not the
 #                                      descriptions)
 #
-# Used by the live mirror (tools/mirror/mirror.tcl).
+# Used by the live mirror (tools/mirror/mirror.tcl) and replay's movie
+# export (tools/lib/replaylib.tcl, -inputs), which feeds a file's records
+# with ARRIVED = TS, both on the rig's clock.
 
 namespace eval inputlay {
     variable decl  [dict create]    ;# name -> description
@@ -141,6 +147,18 @@ proc inputlay::declare {value} {
     }
     dict keys $bydp
 }
+proc inputlay::datapoints {value} {
+    set dps {}
+    if {[catch {dict get $value inputs} ins] || [catch {dict size $ins}]} { return {} }
+    dict for {n d} $ins {
+        if {[catch {
+            lappend dps [dict get $d stream]
+            if {[dict exists $d side]} { foreach {role dp} [dict get $d side] { lappend dps $dp } }
+            if {[dict exists $d config]} { lappend dps {*}[dict get $d config] }
+        }]} continue
+    }
+    lsort -unique $dps
+}
 proc inputlay::has_stream {dp} {
     variable bydp
     if {![dict exists $bydp $dp]} { return 0 }
@@ -187,10 +205,11 @@ proc inputlay::samples {n type ts data arrived} {
     variable info; variable hist; variable trail_ms; variable down
     set i [dict get $info $n]
     set nf [llength [dict get $i fields]]
-    if {[dict get $i encoding] eq "text" || $type ni {0 2 3 4 5 16}} {
+    if {[dict get $i encoding] eq "text"} {
         set recs [list [lrange [values $type $data [dict get $i sep]] 0 [expr {$nf - 1}]]]
     } else {
-        # a binary record may carry several samples (roam's buffered pose)
+        # a binary record may carry several samples (roam's buffered pose);
+        # a file reader may hand its numbers over as text
         set v [values $type $data]
         set w [dict get $i width]
         if {$w < 1} { set w 1 }
@@ -328,7 +347,9 @@ proc inputlay::cmds {now geom} {
     dict for {n i} $info {
         if {[dict get $i place] ne "gauge"} {
             screen_item want $n $i $now $geom
-        } else {
+        } elseif {[has_data $n]} {
+            # a gauge only for an input that has said something: one declared
+            # but unused (the stick when touch drives the sling) is not drawn
             set w [expr {[dict get $i kind] eq "buttons" ? 0.5 * $B : $B}]
             gauge_item want $n $i $now [expr {$gx + $w / 2}] [expr {-$hy + 0.45 * $B + $w / 2}] $w $B
             set gx [expr {$gx + $w + 0.3 * $B}]
@@ -349,6 +370,16 @@ proc inputlay::cmds {now geom} {
     }
     foreach name [dict keys $want] { dict set made $name 1 }
     join $out "\n"
+}
+proc inputlay::has_data {n} {
+    variable hist; variable states; variable evs
+    expr {[dict exists $hist $n] || [dict exists $states $n] ||
+          ([dict exists $evs $n] && [llength [dict get $evs $n]])}
+}
+proc inputlay::clear_cmd {} {
+    variable made
+    set made [dict create]
+    return {foreach n [overlay names] { if {[string match in_* $n]} { overlay delete $n } }}
 }
 proc inputlay::hide_cmd {} {
     return {foreach n [overlay names] { if {[string match in_* $n]} { overlay set $n -show 0 } }}

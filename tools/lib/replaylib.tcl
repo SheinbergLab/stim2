@@ -30,6 +30,7 @@
 package require dslog
 package require tcljson
 source [file join [file dirname [file normalize [info script]]] framelock.tcl]
+source [file join [file dirname [file normalize [info script]]] inputlay.tcl]
 
 namespace eval replay {
     variable nsess 0
@@ -38,7 +39,7 @@ namespace eval replay {
     variable state_vars {path script script_path script_meta libs bind_names stimdg
         stimdg_b64 obs_begin obs_end events frames eye_recs em_settings counts
         hashed stream_set records obs_note obs_frames_narrow geom touches
-        gazewin_sources}
+        gazewin_sources inputs_decl input_recs}
 }
 
 proc replay::say {msg} { puts "  $msg" }
@@ -100,6 +101,8 @@ proc replay::load {file args} {
     set hashed 0
     set stream_set [dict create]
     set gazewin_sources {}  ;# streams named by `gazewin source` commands
+    set inputs_decl ""      ;# ess/inputs/recorded: the declared inputs (tools/lib/inputlay.tcl)
+    set input_recs {}       ;# their records: {dserv_ts name type data}, sorted
     set records {}
     set obs_note ""
     set obs_frames_narrow 0   ;# an obs DG whose stim/frame columns are there but empty
@@ -131,6 +134,16 @@ proc replay::load {file args} {
             dict set stream_set $n 1
             if {$n ni $gazewin_sources} { lappend gazewin_sources $n }
         }
+    }
+    # the declared inputs' records (streams, sides, config), for -inputs
+    foreach r $records {
+        if {[lindex $r 1] eq "ess/inputs/recorded"} { set inputs_decl [lindex $r 3] }
+    }
+    if {$inputs_decl ne ""} {
+        set want [dict create]
+        foreach dp [inputlay::datapoints $inputs_decl] { dict set want $dp 1 }
+        foreach r $records { if {[dict exists $want [lindex $r 1]]} { lappend input_recs $r } }
+        set input_recs [lsort -integer -index 0 $input_recs]
     }
     foreach r $records {
         lassign $r ts nm type data
@@ -353,6 +366,21 @@ proc replay::_read_obs_dg {S fname g} {
             foreach v $vals { set j [json_to_dict $v]; dict set libs [dict get $j name] [dict get $j body] }
         }
     }
+    # the declared inputs, and the values their config and side streams
+    # had outside the periods (a full_scale, a state): untimed here, so
+    # they go first (time 0); their records inside the periods come with
+    # the rows below
+    if {[dict exists $sess ess/inputs/recorded]} {
+        set inputs_decl [lindex [dict get $sess ess/inputs/recorded] end]
+        foreach dp [inputlay::datapoints $inputs_decl] {
+            if {![dict exists $sess $dp]} continue
+            if {[dl_datatype $g:<session>$dp:0] eq "string"} {
+                lappend input_recs [list 0 $dp 1 [lindex [dict get $sess $dp] end]]
+            } else {
+                lappend input_recs [list 0 $dp 2 [join [dict get $sess $dp] " "]]
+            }
+        }
+    }
     if {[dict exists $sess stim/bind]} {
         set j [json_to_dict [lindex [dict get $sess stim/bind] end]]
         foreach b [dict get $j bindings] { lappend bind_names [dict get $b name] }
@@ -554,6 +582,11 @@ proc replay::_read_obs_dg {S fname g} {
 #   -eye MODE       with -render: auto analog video degrees off (default auto)
 #   -touch 0|1      with -render: draw the touchscreen presses (ESS TOUCH
 #                   events) as rings (default 0)
+#   -inputs 0|1     with -render: draw the inputs the session declared
+#                   (ess/inputs/recorded: touch, the dial's cursor, the
+#                   stick, the d-pad, buttons, roam, the sling) as the live
+#                   mirror does (tools/lib/inputlay.tcl; default 0). With
+#                   touch among them, -touch is not needed and is ignored
 #   -lead 0|1       with -render (not -each): the movie starts at the first
 #                   trial's BEGINOBS, not at its first rig frame (default
 #                   0).  stim2 draws only when something changes, so the
@@ -578,13 +611,14 @@ proc replay::_read_obs_dg {S fname g} {
 # counts and the gaze (eye_t eye_x eye_y and its counts).
 # ---------------------------------------------------------------------------
 proc replay::plan {S args} {
-    array set o {-trials "" -render "" -each 0 -fps "" -blend 1 -gap "" -eye auto -touch 0 -lead 0}
+    array set o {-trials "" -render "" -each 0 -fps "" -blend 1 -gap "" -eye auto -touch 0 -inputs 0 -lead 0}
     foreach {k v} $args {
         if {![info exists o($k)]} { fail 2 "replay::plan: unknown option $k" }
         set o($k) $v
     }
     if {$o(-eye) ni {auto analog video degrees off}} { fail 2 "-eye wants auto|analog|video|degrees|off" }
     if {![string is boolean -strict $o(-touch)]} { fail 2 "-touch wants 0|1" }
+    if {![string is boolean -strict $o(-inputs)]} { fail 2 "-inputs wants 0|1" }
     if {![string is boolean -strict $o(-lead)]} { fail 2 "-lead wants 0|1" }
     if {$o(-each) && ![is_movie $o(-render)]} {
         fail 2 "-each wants -render OUT with OUT a movie file (.mp4/.mov/.mkv): one is written per trial"
@@ -836,11 +870,35 @@ proc replay::plan {S args} {
     # -touch: the touchscreen presses, as markers on the rig clock
     set touch [expr {$o(-touch) ? [touch_marks $S $tick_off $w0 $w1] : {}}]
     set n_touch [llength $touch]
+    # -inputs: the declared inputs' records, on the rig clock (us): those
+    # of the window, and before it only each datapoint's last (a state in
+    # force, a config value)
+    set inputs_decl ""; set inputs {}; set input_geom [array get geom]
+    if {$o(-inputs)} {
+        set inputs_decl [set ${S}::inputs_decl]
+        set before [dict create]
+        foreach r [set ${S}::input_recs] {
+            lassign $r ts nm type data
+            if {$w1 ne "" && $ts > $w1} break
+            # the readers give numbers as text ("x y"), whatever the type
+            # (_wire_value; the obs rows): text to inputlay, which splits it
+            if {$type in {0 2 3 4 5}} { set type 1 }
+            set r [list [expr {$ts + $tick_off}] $nm $type $data]
+            if {$w0 ne "" && $ts <= $w0} { dict set before $nm $r; continue }
+            lappend inputs $r
+        }
+        set inputs [concat [lsort -integer -index 0 [dict values $before]] $inputs]
+        # touch is drawn with the inputs when it is one of them
+        if {$inputs_decl ne "" && "mtouch/event" in [inputlay::datapoints $inputs_decl]} {
+            set touch {}; set n_touch 0
+        }
+    }
+    set n_inputs [llength $inputs]
 
     lappend keys frames fev writes pos t0 lead start ftrial movie_each movie_frames nf sc_first sc_last nmissing \
         tick_off cmd_before cmd_after skipped ndps dp_after dp_placed dp_foreign fps blend \
         render_fps period movie_out eye_t eye_x eye_y n_eye eye_zero eye_deg_n eye_cal_n \
-        eye_mode cal_changes touch n_touch
+        eye_mode cal_changes touch n_touch inputs_decl inputs n_inputs input_geom
     foreach v $keys { dict set R $v [set $v] }
     dict set R gap_given [expr {$o(-gap) ne ""}]
     return $R
@@ -1183,15 +1241,29 @@ proc replay::_gaze_at {t} {
     }
     framelock::gaze_cmd [list [lindex $eye_x $j] [lindex $eye_y $j]] $pts
 }
-# the whole overlay (gaze, touches) for movie time t, from render's frame
+# the declared inputs at movie time t (rig ms): their records up to t fed
+# to inputlay, then its commands for t
+proc replay::_inputs_at {t} {
+    upvar 1 inputs inputs input_k input_k n_inputs n_inputs input_geom input_geom
+    set now [expr {$t * 1000.0}]
+    while {$input_k < $n_inputs && [lindex $inputs $input_k 0] <= $now} {
+        lassign [lindex $inputs $input_k] ts nm type data
+        inputlay::feed $nm $type $ts $data
+        incr input_k
+    }
+    inputlay::cmds $now $input_geom
+}
+# the whole overlay (gaze, touches, inputs) for movie time t, from render's frame
 proc replay::_overlay_at {t} {
     upvar 1 eye_t eye_t eye_x eye_x eye_y eye_y eye_k eye_k n_eye n_eye \
         gaze_trail_ms gaze_trail_ms gaze_hold_ms gaze_hold_ms \
         touch touch n_touch n_touch touch_r touch_r touch_rgb touch_rgb touch_a touch_a \
-        touch_hold_ms touch_hold_ms touch_fade_ms touch_fade_ms touch_trail_ms touch_trail_ms
+        touch_hold_ms touch_hold_ms touch_fade_ms touch_fade_ms touch_trail_ms touch_trail_ms \
+        inputs inputs input_k input_k n_inputs n_inputs input_geom input_geom
     set cmds {}
     if {$n_eye} { lappend cmds [_gaze_at $t] }
     if {$n_touch} { lappend cmds [_touch_at $t] }
+    if {$n_inputs} { lappend cmds [_inputs_at $t] }
     join $cmds "\n"
 }
 
@@ -1212,6 +1284,14 @@ proc replay::render {P sock args} {
     set t0 [expr {[dict exists $P t0] ? [dict get $P t0] : [lindex $frames 0 4] / 1000.0}]
     set touch [expr {[dict exists $P touch] ? [dict get $P touch] : {}}]
     set n_touch [llength $touch]
+    set inputs [expr {[dict exists $P inputs] ? [dict get $P inputs] : {}}]
+    set n_inputs [llength $inputs]
+    set input_k 0
+    set input_geom [expr {[dict exists $P input_geom] ? [dict get $P input_geom] : {}}]
+    if {$n_inputs} {
+        inputlay::declare [dict get $P inputs_decl]
+        inputlay::reset
+    }
     if {[framelock::send $sock {info commands stepFrame}] ne "stepFrame"} {
         fail 1 "this stim2 has no stepFrame (step mode): -render needs the headless/step build"
     }
@@ -1250,7 +1330,13 @@ proc replay::render {P sock args} {
         set touch_r [expr {$tsize / 2.0}]
         framelock::send $sock [framelock::touch_style $tsize $tcolor]
     }
-    set ov [expr {$n_eye || $n_touch}]
+    # the inputs draw nothing until their first sample, and frameRepaint
+    # needs a frame drawn with the overlay up: a hidden item holds it
+    if {$n_inputs} {
+        framelock::send $sock [inputlay::clear_cmd]
+        framelock::send $sock {overlay set inputlay_anchor -show 0 -points {0 0}}
+    }
+    set ov [expr {$n_eye || $n_touch || $n_inputs}]
     set repaints 0
     set sent 0; set errors 0
     set kinds [dict create]
@@ -1365,6 +1451,7 @@ proc replay::render {P sock args} {
     if {$each && $cur_trial ne ""} { lappend movies [list $cur_trial $cur_out $st] }
     framelock::send $sock {stepMode 0}
     if {$n_eye} { framelock::send $sock {overlay delete gaze; overlay delete gaze_trail} }
+    if {$n_inputs} { framelock::send $sock "[inputlay::clear_cmd]; overlay delete inputlay_anchor" }
     if {$n_touch} {
         for {set k 0} {$k < $::framelock::touch_slots} {incr k} { framelock::send $sock "overlay delete touch$k; overlay delete touchtrail$k" }
     }
