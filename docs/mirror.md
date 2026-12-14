@@ -261,6 +261,15 @@ one-request-per-frame builder. See `replay.md`, "Frame-locked".
     an axis on a track, a dir8 as an arrow, a button as a disc that
     lights. States are written under the gauge (a 0/1 state by its name
     when 1); an event flashes it.
+  - A cursor computed from devices (a `pointer` input with a
+    `derived_from`, the dial) is where the answer is. Its commit's
+    bearing is drawn as a yellow ray on each source's gauge, which
+    flashes "commit": under motiondir's threshold mode, the analog
+    stick's gauge shows the bearing that was scored. The other readings
+    of the same device (the joystick's 8 sectors of that stick, when its
+    transport is `stick`) still show what they read, but their events no
+    longer flash: their label stays grey. With no such cursor declared
+    (no cursor feedback), the joystick's response flashes as before.
   - Overlay items are named `in_<input>_<part>`; an input that is
     retracted has its items deleted.
   - With touch declared (any current dserv), the declared input draws it

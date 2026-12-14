@@ -22,6 +22,10 @@
 #     axis on a track, a dir8 as an arrow, a button as a disc that
 #     lights. A state side stream (engaged, the sling's state) is written
 #     under it, an event flashes it.
+#   - a cursor computed from devices (a pointer with derived_from, the
+#     dial) answers: a bearing it commits (meta angle rad_ccw_from_x) is a
+#     ray on its sources' gauges, and the other readings of those sources
+#     (the joystick's sectors of the same stick) no longer flash.
 #
 # A field named `show` hides the samples where it is 0; one named `type`
 # (0 press, 1 drag, 2 release, 3 move) shows a gesture from press to
@@ -133,11 +137,31 @@ proc inputlay::declare {value} {
             set place px
         }
         dict set i two $two; dict set i place $place
+        # the inputs it is computed from, and whether its event values lead
+        # with a bearing (the dial's commit: "angle_rad source")
+        dict set i from [regexp -all -inline {[^,\s]+} [apply $get derived_from ""]]
+        dict set i bearing [expr {[dict exists $meta angle] &&
+                                  [dict get $meta angle] eq "rad_ccw_from_x"}]
+        dict set i muted 0
         dict set decl $n $d
         dict set info $n $i
         dict lappend bydp [dict get $d stream] [list $n ""]
         foreach {role dp} [dict get $i side] { dict lappend bydp $dp [list $n $role] }
         foreach dp [dict get $i config] { dict lappend bydp $dp [list $n config] }
+    }
+    # A cursor with events computed from devices (the dial from the stick)
+    # is where the answer is. Its sources, and other readings of the same
+    # source (the joystick's 8 sectors of that stick), keep their events
+    # but do not flash as if they had answered.
+    dict for {a ia} $info {
+        if {[dict get $ia kind] ne "pointer" || ![llength [dict get $ia events]] ||
+            ![llength [dict get $ia from]]} continue
+        dict for {b ib} $info {
+            if {$b eq $a} continue
+            set shared [expr {$b in [dict get $ia from]}]
+            foreach s [dict get $ib from] { if {$s in [dict get $ia from]} { set shared 1 } }
+            if {$shared} { dict set info $b muted 1 }
+        }
     }
     # an input no longer declared loses its samples; its items go at the
     # next cmds
@@ -336,6 +360,23 @@ proc inputlay::recent_events {n now} {
     lmap e $keep { lindex $e 1 }
 }
 
+# the bearings that inputs computed from n committed lately, to draw on
+# n's gauge: {{role angle_rad} ...}
+proc inputlay::carried {n now} {
+    variable info; variable evs; variable flash_ms
+    set out {}
+    dict for {a ia} $info {
+        if {$n ni [dict get $ia from] || ![dict get $ia bearing]} continue
+        if {![dict exists $evs $a]} continue
+        foreach e [dict get $evs $a] {
+            if {$now - [lindex $e 0] > $flash_ms * 1000} continue
+            set th [lindex [lindex $e 2] 0]
+            if {[num $th]} { lappend out [list [lindex $e 1] $th] }
+        }
+    }
+    return $out
+}
+
 proc inputlay::cmds {now geom} {
     variable info; variable made
     set want [dict create]
@@ -446,10 +487,15 @@ proc inputlay::gauge_item {wantv n i now cx cy w B} {
     set kind [dict get $i kind]
     set r [expr {$w / 2.0}]
     set ev [recent_events $n $now]
+    set car [carried $n $now]
+    # its own events flash it, unless the answer is another input's; a
+    # bearing committed from it flashes it too
+    set own [expr {[dict get $i muted] ? {} : $ev}]
+    set flash [expr {[llength $own] || [llength $car]}]
     # the frame, flashing on an event
     set x0 [f [expr {$cx - $r}]]; set x1 [f [expr {$cx + $r}]]
     set y0 [f [expr {$cy - $r}]]; set y1 [f [expr {$cy + $r}]]
-    set fc [expr {[llength $ev] ? "1 0.9 0.3 0.95" : "0.6 0.65 0.75 0.35"}]
+    set fc [expr {$flash ? "1 0.9 0.3 0.95" : "0.6 0.65 0.75 0.35"}]
     dict set want in_${n}_box "overlay set in_${n}_box -show 1 -mode line -fade 0 -size [f [expr {0.02 * $B}]] -color {$fc}\
  -points {$x0 $y0 $x1 $y0 $x1 $y1 $x0 $y1 $x0 $y0 $x1 $y0}"
     set ts [f [expr {max(0.45, 0.22 * $B)}]]
@@ -457,15 +503,25 @@ proc inputlay::gauge_item {wantv n i now cx cy w B} {
     dict set want in_${n}_ttl "overlay set in_${n}_ttl -show 1 -text [list $title] -pos {[f $cx] [f [expr {$cy + $r + 0.05 * $B}]]}\
  -anchor s -size $ts -color {[rgba $rgb 0.85]}"
     set st [state_text $n]
-    if {[llength $ev]} { set st [string trim "[join [lsort -unique $ev] " "]  $st"] }
+    set lead [concat [lmap c $car {lindex $c 0}] $ev]
+    if {[llength $lead]} { set st [string trim "[join [lsort -unique $lead] " "]  $st"] }
     if {$st ne ""} {
         dict set want in_${n}_st "overlay set in_${n}_st -show 1 -text [list $st] -pos {[f $cx] [f [expr {$cy - $r - 0.04 * $B}]]}\
- -anchor n -size $ts -color {[expr {[llength $ev] ? "1 0.9 0.3 0.95" : "0.8 0.82 0.88 0.8"}]}"
+ -anchor n -size $ts -color {[expr {$flash ? "1 0.9 0.3 0.95" : "0.8 0.82 0.88 0.8"}]}"
+    }
+    set R [expr {0.42 * $w}]
+    # a committed bearing: a ray from the centre, the newest if several
+    if {[llength $car]} {
+        set th [lindex $car end 1]
+        set tx [expr {$cx + $R * cos($th)}]; set ty [expr {$cy + $R * sin($th)}]
+        dict set want in_${n}_ray "overlay set in_${n}_ray -show 1 -mode line -fade 0 -size [f [expr {0.05 * $B}]]\
+ -color {1 0.9 0.3 0.95} -points {[f $cx] [f $cy] [f $tx] [f $ty]}"
+        dict set want in_${n}_rtip "overlay set in_${n}_rtip -show 1 -size [f [expr {0.12 * $B}]] -color {1 0.9 0.3 0.95}\
+ -points {[f $tx] [f $ty]}"
     }
     set h [expr {[dict exists $hist $n] ? [dict get $hist $n] : {}}]
     if {![llength $h]} return
     set vals [lindex $h end 2]
-    set R [expr {0.42 * $w}]
     switch -- $kind {
         xy - pointer {
             if {![dict get $i two]} return
