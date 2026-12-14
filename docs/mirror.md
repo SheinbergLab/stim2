@@ -116,7 +116,8 @@ mirror's stim2 must not be the one ESS drives: ESS uses 4612, the mirror
 | `-eyecolor {r g b ?a?}` | its color (default `{1 0.55 0.1 0.9}`); the trail at 0.4 of the alpha. Both are set once, so `overlay set gaze -size .. -color ..` in the stim2 changes them live, and the imgui panel has sliders for the size and alpha while mirroring |
 | `-trail MS` | gaze trail length (default 100) |
 | `-hold MS` | keep the gaze up this long without a new sample (default 500) |
-| `-touch on\|off` | draw ESS's touches (`ess/touch_press`, `_drag`, `_release`) on the overlay (default on) |
+| `-touch on\|off` | draw ESS's touches (`ess/touch_press`, `_drag`, `_release`) on the overlay (default on); a dserv that declares its inputs draws touch with them instead |
+| `-inputs on\|off` | draw the inputs ESS declares (`ess/inputs/declared`) on the overlay (default on; see below) |
 | `-late MS` | repaint the gaze this long before the next vsync (default 5) |
 | `-report S` | log the frame counts and lag every S seconds (default 10) |
 | `-verbose` | log every frame's commands |
@@ -238,9 +239,36 @@ one-request-per-frame builder. See `replay.md`, "Frame-locked".
   and maps them to degrees by the rig's screen geometry. The `_deg`
   versions exist only inside observation periods, and only after a
   protocol has set up touch windows.
+- **The declared inputs** are drawn on the overlay too, from their
+  descriptions alone (`tools/lib/inputlay.tcl`). ESS's input registry
+  (dserv `lib/ess_inputs-1.0.tm`) describes everything a system reads
+  -- touch, the dial's cursor, the stick, the d-pad, buttons, roam's
+  pose, the sling's pull: its stream, fields, frame and units, its
+  config datapoints, and its side streams (states such as engaged, events
+  such as a commit) -- and publishes the descriptions as
+  `ess/inputs/declared` whenever one changes. The mirror follows that
+  datapoint and subscribes to whatever the descriptions name; nothing is
+  per system.
+  - An input on the screen (frame `screen`, in degrees from the centre,
+    or in pixels with `ess/screen_*` in its config, like touch) is a disc
+    where it is, a fading trail of its last half second and its name. A
+    gesture (a `type` field: 0 press, 1 drag, 2 release) is shown from
+    press to release, the release point faintly for 300 ms; a `show`
+    field hides it where it is 0. An event rings where the input was
+    last visible (the dial hides its cursor as it commits).
+  - Anything else is a small gauge along the bottom of the rig's screen:
+    a 2-D input in its `full_scale` circle (or the range it has covered),
+    an axis on a track, a dir8 as an arrow, a button as a disc that
+    lights. States are written under the gauge (a 0/1 state by its name
+    when 1); an event flashes it.
+  - Overlay items are named `in_<input>_<part>`; an input that is
+    retracted has its items deleted.
+  - With touch declared (any current dserv), the declared input draws it
+    and the older `ess/touch_*` drawing stands aside; a dserv that
+    publishes no `ess/inputs/declared` gets the older drawing as before.
 - **What the overlay shows** is switched in the imgui panel while
-  mirroring (Gaze, Touch). The switches set
-  `::stim2_mirror_show(gaze|touch)`, which the driver's overlay commands
+  mirroring (Gaze, Touch, Inputs). The switches set
+  `::stim2_mirror_show(gaze|touch|inputs)`, which the driver's overlay commands
   check where they run, so a switch needs nothing from the driver. The
   mirror otherwise stays the stimulus and what is in its space: trial
   counts and outcomes stay in `ess_control.html`.

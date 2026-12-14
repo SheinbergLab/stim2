@@ -3400,11 +3400,12 @@ lag [dict get $d lag_from]->present p50 [dict get $d lag_p50] ms, p95 [dict get 
       set s)tcl";
     ImGui::TextUnformatted(Tcl_Eval(interp, q) == TCL_OK ? Tcl_GetStringResult(interp) : "mirroring");
     /* what the overlay shows over the rig's stimulus: the driver's overlay
-       commands check ::stim2_mirror_show(gaze|touch) (::mirror_shows) */
+       commands check ::stim2_mirror_show(gaze|touch|inputs) (::mirror_shows) */
     static const char *kinds[][3] = {
       {"gaze",  "Gaze",  "catch {overlay set gaze -show 0}; catch {overlay set gaze_trail -show 0}"},
-      {"touch", "Touch", "catch {overlay set touch -show 0}"}};
-    for (int k = 0; k < 2; k++) {
+      {"touch", "Touch", "catch {overlay set touch -show 0}"},
+      {"inputs", "Inputs", "foreach n [overlay names] { if {[string match in_* $n]} { overlay set $n -show 0 } }"}};
+    for (int k = 0; k < 3; k++) {
       const char *v = Tcl_GetVar2(interp, "stim2_mirror_show", kinds[k][0], TCL_GLOBAL_ONLY);
       bool on = !v || strcmp(v, "0");
       if (k) ImGui::SameLine();

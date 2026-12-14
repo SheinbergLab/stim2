@@ -39,7 +39,12 @@
 #                      changed live in the stim2's panel (Mirror a rig).
 #       -trail MS      gaze trail length (default 100)
 #       -touch on|off  draw ESS's touches (ess/touch_press, _drag, _release,
-#                      in the rig's pixels) on the overlay (default on)
+#                      in the rig's pixels) on the overlay (default on); a
+#                      dserv that declares its inputs draws touch with them
+#       -inputs on|off draw the inputs ESS declares (ess/inputs/declared:
+#                      touch, the dial's cursor, the stick, the d-pad,
+#                      buttons, roam, the sling) on the overlay, from their
+#                      descriptions (tools/lib/inputlay.tcl; default on)
 #       -hold MS       keep the gaze up this long without a new sample
 #                      (default 500)
 #       -report S      print the lag and frame counts every S s (default 10)
@@ -96,6 +101,9 @@ if {$mirror_script ne ""} { set mirror_script [file normalize $mirror_script] }
 if {[info commands framelock::send] eq ""} {
     source [file join [file dirname $mirror_script] .. lib framelock.tcl]
 }
+if {[info commands inputlay::cmds] eq ""} {
+    source [file join [file dirname $mirror_script] .. lib inputlay.tcl]
+}
 
 set opt(dserv)   ""
 set opt(host)    localhost
@@ -107,6 +115,7 @@ set opt(eyesize) 0.7
 set opt(eyecolor) {1 0.55 0.1 0.9}
 set opt(trail)   100
 set opt(touch)   on
+set opt(inputs)  on
 set opt(hold)    500
 set opt(report)  10
 set opt(late)    5
@@ -134,6 +143,7 @@ while {[llength $args]} {
         -eyecolor { set opt(eyecolor) [lindex $args 0]; set args [lrange $args 1 end] }
         -trail   { set opt(trail) [lindex $args 0]; set args [lrange $args 1 end] }
         -touch   { set opt(touch) [lindex $args 0]; set args [lrange $args 1 end] }
+        -inputs  { set opt(inputs) [lindex $args 0]; set args [lrange $args 1 end] }
         -hold    { set opt(hold)  [lindex $args 0]; set args [lrange $args 1 end] }
         -report  { set opt(report) [lindex $args 0]; set args [lrange $args 1 end] }
         -late    { set opt(late)  [lindex $args 0]; set args [lrange $args 1 end] }
@@ -151,7 +161,8 @@ while {[llength $args]} {
 }
 if {$opt(dserv) eq ""} {
     puts stderr "usage: dlsh mirror.tcl -dserv HOST ?-host H? ?-port P? ?-live? ?-wait MS?\
- ?-eye NAME|off? ?-eyesize DEG? ?-eyecolor {r g b ?a?}? ?-trail MS? ?-hold MS? ?-report S?\
+ ?-eye NAME|off? ?-eyesize DEG? ?-eyecolor {r g b ?a?}? ?-trail MS? ?-touch on|off? ?-inputs on|off?\
+ ?-hold MS? ?-report S?\
  ?-late MS? ?-verbose? ?-launch ?-size WxH? ?-fullscreen? ?-stim2 PATH??"
     exit 2
 }
@@ -589,7 +600,21 @@ proc ds_join {} {
             ess/screen_* ess/in_obs ess/status ess/rmt_connected ess/system ess/protocol ess/variant}
         if {$opt(eye) ne "off"} { lappend base $opt(eye) }
         if {$opt(touch) ne "off"} { lappend base ess/touch_press ess/touch_drag ess/touch_release }
+        if {$opt(inputs) ne "off"} { lappend base ess/inputs/declared }
         follow $base
+        # the declared inputs: follow what they read, and start from the
+        # current values (a state, the stick's full_scale)
+        if {$opt(inputs) ne "off"} {
+            set d [ds_get ess/inputs/declared]
+            if {$d ne ""} {
+                set dps [inputlay::declare [lindex $d 3]]
+                follow $dps
+                foreach n $dps {
+                    set v [ds_get $n]
+                    if {$v ne ""} { inputlay::feed {*}$v [now_us] }
+                }
+            }
+        }
         # current values
         foreach n {ess/system ess/protocol ess/variant ess/rmt_connected ess/status ess/in_obs
             ess/screen_halfx ess/screen_halfy ess/screen_w ess/screen_h ess/screen_refresh_rate ess/screen_bg
@@ -733,6 +758,16 @@ proc on_dp {name type ts data} {
             return
         }
     }
+    # the declared inputs: a new description, or one of their samples. A
+    # sample goes on below as well: a datapoint an input reads may also be
+    # one the mirror needs (the screen geometry, a stream stim/bind names).
+    if {$opt(inputs) ne "off"} {
+        if {$name eq "ess/inputs/declared"} {
+            follow [inputlay::declare $data]
+            return
+        }
+        inputlay::feed $name $type $ts $data [now_us]
+    }
     if {$name in {ess/touch_press ess/touch_drag ess/touch_release}} {
         # ESS's touches in the rig's screen pixels, published for every touch
         # (the _deg versions only inside observation periods, and only once
@@ -857,7 +892,7 @@ proc stim_connect {} {
     if {$opt(eye) ne "off"} { framelock::send $sock [framelock::gaze_style $opt(eyesize) $opt(eyecolor)] }
     framelock::send $sock {overlay set touch -size 1.2 -color {0.25 0.85 1 0.85} -show 0}
     # what the stim2 shows of the overlay, switched in its imgui panel
-    # (::stim2_mirror_show(gaze|touch)); checked where the commands run,
+    # (::stim2_mirror_show(gaze|touch|inputs)); checked where the commands run,
     # so a switch needs nothing from the driver
     framelock::send $sock {proc ::mirror_shows {k} { expr {![info exists ::stim2_mirror_show($k)] || $::stim2_mirror_show($k)} }}
     return 1
@@ -1152,8 +1187,17 @@ proc overlay_now {} {
         append s "if {\[::mirror_shows gaze\]} {$g} else {overlay set gaze -show 0; overlay set gaze_trail -show 0}\n"
         append s [gazewin_feed]
     }
+    # ESS's touch events, unless the declared inputs draw touch themselves
+    set declared [expr {$opt(inputs) ne "off" && [llength [inputlay::names]]}]
     if {$opt(touch) ne "off"} {
-        append s "if {\[::mirror_shows touch\]} {[touch_cmd_now]} else {overlay set touch -show 0}\n"
+        if {$declared && [inputlay::has_stream mtouch/event]} {
+            append s "overlay set touch -show 0\n"
+        } else {
+            append s "if {\[::mirror_shows touch\]} {[touch_cmd_now]} else {overlay set touch -show 0}\n"
+        }
+    }
+    if {$opt(inputs) ne "off"} {
+        append s "if {\[::mirror_shows inputs\]} {[inputlay::cmds [now_us] $::rig(geom)]} else {[inputlay::hide_cmd]}\n"
     }
     list $s $g
 }

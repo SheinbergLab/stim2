@@ -115,11 +115,13 @@ static void mirrorMain(std::string spec, std::string paths, std::string tools,
     if (!tools.empty()) {
       Tcl_SetVar2(interp, "mirror_tools", NULL, tools.c_str(), TCL_GLOBAL_ONLY);
       rc = Tcl_Eval(interp, "source [file join $::mirror_tools lib framelock.tcl];"
+                            " source [file join $::mirror_tools lib inputlay.tcl];"
                             " set ::argv0 [file join $::mirror_tools mirror mirror.tcl];"
                             " source $::argv0");
     }
     else {
       rc = Tcl_Eval(interp, (const char *) embed_framelock_tcl);
+      if (rc == TCL_OK) rc = Tcl_Eval(interp, (const char *) embed_inputlay_tcl);
       if (rc == TCL_OK) rc = Tcl_Eval(interp, (const char *) embed_mirror_tcl);
     }
   }
