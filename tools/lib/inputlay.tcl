@@ -22,6 +22,9 @@
 #     axis on a track, a dir8 as an arrow, a button as a disc that
 #     lights. A state side stream (engaged, the sling's state) is written
 #     under it, an event flashes it.
+#   - an input is named by its device's label (meta device, set with
+#     ::ess::input_label or the rig's `inputs labels` setting), else by
+#     its name.
 #   - a cursor computed from devices (a pointer with derived_from, the
 #     dial) answers: a bearing it commits (meta angle rad_ccw_from_x) is a
 #     ray on its sources' gauges, and the other readings of those sources
@@ -143,6 +146,10 @@ proc inputlay::declare {value} {
         dict set i bearing [expr {[dict exists $meta angle] &&
                                   [dict get $meta angle] eq "rad_ccw_from_x"}]
         dict set i muted 0
+        # what it is called on the screen: the device's label when the
+        # declaration has one (meta device: "linear slider"), else its name
+        dict set i label [expr {[dict exists $meta device] && [string trim [dict get $meta device]] ne "" ?
+                                [string trim [dict get $meta device]] : $n}]
         dict set decl $n $d
         dict set info $n $i
         dict lappend bydp [dict get $d stream] [list $n ""]
@@ -451,7 +458,7 @@ proc inputlay::screen_item {wantv n i now geom} {
         set a [expr {$vis == 2 ? 0.35 : 0.9}]
         dict set want in_${n}_dot "overlay set in_${n}_dot -show 1 -size 0.6 -color {[rgba $rgb $a]} -points {[f $x] [f $y]}"
         set st [state_text $n]
-        set lbl [expr {$st eq "" ? $n : "$n  $st"}]
+        set lbl [expr {$st eq "" ? [dict get $i label] : "[dict get $i label]  $st"}]
         dict set want in_${n}_lbl "overlay set in_${n}_lbl -show 1 -text [list $lbl] -pos {[f [expr {$x + 0.4}]] [f [expr {$y + 0.25}]]}\
  -anchor sw -size 0.6 -color {[rgba $rgb 0.8]}"
         # the trail: the visible run up to now, newest first, while fresh
@@ -499,7 +506,8 @@ proc inputlay::gauge_item {wantv n i now cx cy w B} {
     dict set want in_${n}_box "overlay set in_${n}_box -show 1 -mode line -fade 0 -size [f [expr {0.02 * $B}]] -color {$fc}\
  -points {$x0 $y0 $x1 $y0 $x1 $y1 $x0 $y1 $x0 $y0 $x1 $y0}"
     set ts [f [expr {max(0.45, 0.22 * $B)}]]
-    set title [expr {$kind eq "buttons" ? [regsub {^button_} $n ""] : $n}]
+    set title [dict get $i label]
+    if {$title eq $n && $kind eq "buttons"} { set title [regsub {^button_} $n ""] }
     dict set want in_${n}_ttl "overlay set in_${n}_ttl -show 1 -text [list $title] -pos {[f $cx] [f [expr {$cy + $r + 0.05 * $B}]]}\
  -anchor s -size $ts -color {[rgba $rgb 0.85]}"
     set st [state_text $n]

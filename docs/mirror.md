@@ -270,6 +270,11 @@ one-request-per-frame builder. See `replay.md`, "Frame-locked".
     transport is `stick`) still show what they read, but their events no
     longer flash: their label stays grey. With no such cursor declared
     (no cursor feedback), the joystick's response flashes as before.
+  - Each input is titled by its device's label when its declaration has
+    one (`meta device`, set by `::ess::input_label` in a system or the
+    rig's `setting inputs labels {...}`; dserv `docs/datafiles.md`),
+    otherwise by its name. Keep labels short: a gauge's title is about
+    as wide as the gauge.
   - Overlay items are named `in_<input>_<part>`; an input that is
     retracted has its items deleted.
   - With touch declared (any current dserv), the declared input draws it
