@@ -64,8 +64,11 @@ did.
 - **Tests**: `gazewin point x y` holds a fixed gaze (never stale) until
   `gazewin point off`.
 
-A value can be base64 floats or doubles (dserv's wire form, by type 2 or
-3) or plain text `"x y"`. A non-finite sample (NaN) counts as lost.
+A value is read by its type alone, as dserv sends it: base64 floats or
+doubles under type 2 or 3, plain text `"x y"` under type 1 (string). Text
+under a float type is not a sample (counted invalid): a base64 value can
+begin with digits, so reading it as text first could take a wrong one. A
+non-finite sample (NaN) counts as lost.
 
 ## Command
 

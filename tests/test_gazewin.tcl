@@ -177,6 +177,11 @@ set ::steps {
         ck "datapoint: the centre is masked" [near [at $bytes 0 0] {0 0 0}] } }
 
     { { ck "datapoint: plain numbers taken" [expr {[gazewin datapoint test/gaze 1 1001 3 {2 1}] == 1}]
+        # read by type alone: a float array is base64, never text, so text
+        # under type 2 is no sample (a base64 value may begin with digits)
+        set inv [dict get [gazewin] invalid]
+        ck "datapoint: text under a float type is refused" \
+            [expr {[gazewin datapoint test/gaze 2 1001 0 {7 7}] == 0 && [dict get [gazewin] invalid] == $inv + 1}]
         set g [dict get [gazewin] gaze]
         ck "status gaze {2 1}" [expr {abs([lindex $g 0] - 2) < 1e-6 && abs([lindex $g 1] - 1) < 1e-6}] }
       { ck "plain sample: (2,1) shows" [near [at $bytes 2 1] {255 255 255}] } }

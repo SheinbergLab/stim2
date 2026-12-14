@@ -66,7 +66,9 @@ In the order ESS's `configure_stim` does it:
    `setWindowTitle` (stim2 0.28.2 or newer; older ones keep "Stim").
 6. The timeline. Every `stim/cmd` record goes out as the command text that
    was sent; every record of a bound stream goes in with `stim::inject`,
-   which delivers it exactly as stim2's render thread would. Both are
+   which delivers it exactly as stim2's render thread would, in dserv's
+   wire form: a numeric record (a float pair, say) as base64, which is what
+   stimess and gazewin decode by type (`replay::_to_wire`). Both are
    ordered and paced by their dserv timestamps (`t_send` for commands).
 
 At the end it reports events sent, errors, elapsed time, how many frames
@@ -269,5 +271,5 @@ the split.
 
 This script is the reference for the WebAssembly viewer: the same five
 record types, the same order of operations, `stim::inject` as the delivery
-path, and the same limits. A browser build that ships `stimess-1.1.tm` in
+path, and the same limits. A browser build that ships `stimess-1.2.tm` in
 its filesystem can evaluate exactly what this script sends.

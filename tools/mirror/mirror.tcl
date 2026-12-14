@@ -1158,7 +1158,9 @@ proc gazewin_feed {} {
     global gaze opt
     if {![llength $gaze]} { return "" }
     lassign [lindex $gaze end] arrived ts x y
-    return "catch {gazewin datapoint [list $opt(eye)] 2 $ts 0 [list "$x $y"]}\n"
+    # type 1: the pair is text here, decoded from the eye's floats already
+    # (gazewin reads a value by its type alone, as dserv sends it)
+    return "catch {gazewin datapoint [list $opt(eye)] 1 $ts 0 [list "$x $y"]}\n"
 }
 
 # a touch: a disc where the finger is, from the press (following a drag)

@@ -1,4 +1,4 @@
-# stimess-1.1.tm
+# stimess-1.2.tm
 # Declarative bindings from dserv datapoints to stim2 script state, and the
 # configure prelude that connects a stim script to dserv (or, for a replay,
 # stands in for it).
@@ -39,6 +39,13 @@
 #       -sep (default ",") into those fields. With exactly one field the
 #       whole value is stored unsplit. Missing trailing parts read as "";
 #       extra parts are dropped.
+#       A NUMERIC datapoint (float, double, short, int, int64 -- dserv
+#       sends these base64-encoded, and stim::inject must be given them
+#       the same way) is decoded first, and its numbers are the parts;
+#       -sep does not apply. So `stim::bind slider/position {x y}` reads
+#       the float pair the slider publishes, box timestamp and all, with no
+#       text copy needed. (1.2; 1.1 handed such a value over still
+#       base64-encoded.) One field gets the whole number list.
 #         -mode latest  (default) store only; read with stim::get.
 #         -mode event   store, then call -handler with the field values as
 #                       arguments, once per arrival. -handler is required.
@@ -114,7 +121,7 @@
 # Nothing in the existing dsStimAddMatch + ::dsCmds path changes; scripts
 # that set ::dsCmds themselves keep working beside this package.
 
-package provide stimess 1.1
+package provide stimess 1.2
 
 namespace eval ::stim {
     # Per-binding tables, keyed by datapoint name
@@ -143,6 +150,22 @@ namespace eval ::stim {
 
     namespace export bind get count dispatch_count errors last_error \
         unbind unbind_all bindings bindings_json prelude playback inject
+
+    # dserv's numeric array types (src/Datapoint.h) -> binary scan format.
+    # DSERV_BYTE (0) is left out: it carries blobs as often as numbers, so
+    # a binding on one still gets dserv's base64 as it always has.
+    variable numeric
+    array set numeric {2 r* 3 q* 4 s* 5 i* 16 w*}
+}
+
+# A numeric datapoint's value as a list of numbers. dserv sends every
+# numeric type base64-encoded (Datapoint.c dpoint_to_string), and the
+# replay and the mirror pass that same form on, so the type alone says how
+# to read it: no looking at the value to guess. A value that is not base64
+# is an error (counted in stim::errors), not a reading.
+proc ::stim::numbers {type v} {
+    binary scan [binary decode base64 -strict $v] $::stim::numeric($type) out
+    return $out
 }
 
 # ---------------------------------------------------------------------------
@@ -164,7 +187,23 @@ proc ::stim::dispatch {name args} {
     incr dispatch_count
 
     set flist $fields($name)
-    if {[llength $flist] == 1} {
+    set type [lindex $args 1]
+    if {[info exists ::stim::numeric($type)]} {
+        # numbers: see ::stim::numbers. Never split on -sep.
+        if {[catch {::stim::numbers $type $v} parts]} {
+            variable errors
+            variable last_error
+            incr errors($name)
+            set last_error($name) "type $type value is not base64: $parts"
+            return
+        }
+        if {[llength $flist] == 1} {
+            set vals($name,[lindex $flist 0]) $parts
+            set parts [list $parts]
+        } else {
+            foreach f $flist x $parts { set vals($name,$f) $x }
+        }
+    } elseif {[llength $flist] == 1} {
         set vals($name,[lindex $flist 0]) $v
         set parts [list $v]
     } else {

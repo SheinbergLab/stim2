@@ -1,5 +1,5 @@
 #!/usr/bin/env tclsh
-# test_stimess.tcl -- unit test for the stimess package (modules/stimess-1.1.tm)
+# test_stimess.tcl -- unit test for the stimess package (modules/stimess-1.2.tm)
 # under plain tclsh, with no stim2 and no dserv:
 #
 #     tclsh tests/test_stimess.tcl
@@ -12,7 +12,7 @@
 # Prints OK/FAIL lines and a summary; exits non-zero on any failure.
 
 set here [file dirname [file normalize [info script]]]
-set pkg  [file join $here .. modules stimess-1.1.tm]
+set pkg  [file join $here .. modules stimess-1.2.tm]
 
 set ::fails 0
 set ::passes 0
@@ -66,8 +66,21 @@ proc arrive {name value {type 1} {ts 1729000000000000}} {
     }
 }
 
+# a numeric datapoint as dserv sends it: the raw array base64-encoded,
+# word 3 its byte length (Datapoint.c dpoint_to_string)
+proc arrive_bin {name type fmt nums {ts 1729000000000000}} {
+    set bytes [binary format $fmt $nums]
+    set line "$name $type $ts [string length $bytes] {[binary encode base64 $bytes]}"
+    set ::dsVals($name) $line
+    if {[info exists ::dsCmds($name)]} {
+        if {[string match "::stim::dispatch *" $::dsCmds($name)]} { incr ::arrivals }
+        eval "$::dsCmds($name) {*}$line"
+    }
+}
+proc near {a b} { expr {abs($a - $b) < 1e-6} }
+
 source $pkg
-check "package provide" [expr {[package present stimess] eq "1.1"}]
+check "package provide" [expr {[package present stimess] eq "1.2"}]
 
 # ---- bind without dservhost: recorded, not matched -------------------------
 unset -nocomplain ::dservhost
@@ -212,6 +225,47 @@ foreach b [stim::bindings] { incr total [stim::count [dict get $b name]] }
 check "dispatch_count == sum of live counts + the one unbound arrival" \
     [expr {[stim::dispatch_count] == $total + 1}] \
     "[stim::dispatch_count] vs $total + 1"
+
+# ---- numeric datapoints: decoded by type, never split on -sep ---------------
+stim::bind slider/position {x y}
+arrive_bin slider/position 2 r* {0.25 -0.75}
+check "float pair: x" [near [stim::get slider/position x] 0.25] "got [stim::get slider/position]"
+check "float pair: y" [near [stim::get slider/position y] -0.75]
+# inject takes the same wire form (what the replay now sends)
+stim::inject slider/position [binary encode base64 [binary format r2 {0.5 0.125}]] 2
+check "float pair through inject" \
+    [expr {[stim::get slider/position] eq {x 0.5 y 0.125}}] "got [stim::get slider/position]"
+arrive_bin slider/position 2 r* {1.5}
+check "short float array: missing field empty" \
+    [expr {[near [stim::get slider/position x] 1.5] && [stim::get slider/position y] eq ""}]
+set e0 [stim::errors slider/position]
+stim::inject slider/position "0.5 0.25" 2
+check "numeric type given text: an error, not a reading" \
+    [expr {[stim::errors slider/position] == $e0 + 1 && [near [stim::get slider/position x] 1.5]}] \
+    "errors [stim::errors slider/position], got [stim::get slider/position]"
+check "  last_error says why" [string match "*not base64*" [stim::last_error slider/position]]
+stim::bind dpd/v {d} -sep ,
+arrive_bin dpd/v 3 q* {1.0 2.0 3.0}
+check "doubles, one field: the whole list" \
+    [expr {[stim::get dpd/v d] eq {1.0 2.0 3.0}}] "got [stim::get dpd/v d]"
+stim::bind mt/ev {x y type} -sep ,
+arrive_bin mt/ev 4 s* {159 87 0}
+check "shorts, -sep ignored" [expr {[stim::get mt/ev] eq {x 159 y 87 type 0}}] "got [stim::get mt/ev]"
+stim::bind ints/i {a b}
+arrive_bin ints/i 5 i* {-3 40000}
+check "ints" [expr {[stim::get ints/i] eq {a -3 b 40000}}]
+stim::bind ints/w {a}
+arrive_bin ints/w 16 w* {1793000000000000}
+check "int64" [expr {[stim::get ints/w a] eq "1793000000000000"}]
+stim::bind blob/b {v}
+arrive_bin blob/b 0 cu* {1 2 3}
+check "byte blobs stay base64" [expr {[stim::get blob/b v] eq "AQID"}] "got [stim::get blob/b v]"
+set ::seen_n {}
+proc on_pos {x y} { lappend ::seen_n [format %.2f,%.2f $x $y] }
+stim::bind slider/ev {x y} -mode event -handler on_pos
+arrive_bin slider/ev 2 r* {0.5 -0.5}
+check "numeric event handler gets one arg per number" [expr {$::seen_n eq {0.50,-0.50}}] "got $::seen_n"
+foreach n {slider/position dpd/v mt/ev ints/i ints/w blob/b slider/ev} { stim::unbind $n }
 
 # ---- rebind resets ----------------------------------------------------------
 set r [stim::bind ess/dial/pointer {x y show band}]

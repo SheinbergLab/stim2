@@ -539,21 +539,26 @@ size_t b64decode(const char *s, size_t n, unsigned char *out, size_t outmax)
 /* dserv's datatypes (dserv src/Datapoint.h) */
 enum { DS_STRING = 1, DS_FLOAT = 2, DS_DOUBLE = 3 };
 
-/* Two coordinates from a value: plain numbers ("x y", any type -- what a
-   replay or a test may hand over), else base64 floats or doubles by type.
-   Returns false if the value holds neither. */
+/* Two coordinates from a value in dserv's wire form, decided by type alone:
+   a string (1) is plain numbers, "x y"; a float (2) or double (3) array is
+   base64, as dserv sends every numeric type -- live, and from a replay or
+   the mirror, which pass the same form on. No guessing between the two: a
+   base64 string can begin with digits ("1e5+..."), so reading it as text
+   first could take a wrong sample. Returns false if the value holds
+   neither. */
 bool decode_xy(int type, const char *val, size_t n, double &x, double &y)
 {
   std::string v(val, n);
-  {
+  if (type == DS_STRING) {
     char *end = nullptr;
     const char *p = v.c_str();
     double a = strtod(p, &end);
-    if (end != p) {
-      const char *q = end;
-      double b = strtod(q, &end);
-      if (end != q) { x = a; y = b; return true; }
-    }
+    if (end == p) return false;
+    const char *q = end;
+    double b = strtod(q, &end);
+    if (end == q) return false;
+    x = a; y = b;
+    return true;
   }
   unsigned char buf[16];
   size_t got = b64decode(v.data(), v.size(), buf, sizeof(buf));

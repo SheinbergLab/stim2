@@ -147,7 +147,7 @@ proc replay::load {file args} {
     }
     foreach r $records {
         lassign $r ts nm type data
-        if {[dict exists $stream_set $nm]} { lappend events [list $ts dp $nm $type $data] }
+        if {[dict exists $stream_set $nm]} { lappend events [list $ts dp $nm $type [_to_wire $type $data]] }
     }
     set records {}
     set events [lsort -integer -index 0 $events]
@@ -166,20 +166,33 @@ proc replay::load {file args} {
 # the .ess reader
 # ---------------------------------------------------------------------------
 
-# A stream record's value as stim::inject carries it.  The file holds the raw
-# bytes; numbers become text ("x y"), as the obs reader gives them: a bound
-# handler splits the value as text, and gazewin reads plain numbers first.
-# Other binary types go as base64, dserv's own wire form for them; text types
-# (string, script, json) go as they are.  Raw bytes cannot cross the message
-# port in a command.
+# A stream record's value inside the replay.  The file holds the raw bytes;
+# numbers become text ("x y"), as the obs reader gives them, which the input
+# overlay splits.  Other binary types go as base64; text types (string,
+# script, json) go as they are.  Raw bytes cannot cross the message port in
+# a command.  What stim2 is sent is _to_wire's form, not this.
 proc replay::_wire_value {type data} {
     switch -- $type {
         1 - 7 - 8 - 11 { return $data }
-        0 { set f cu* } 2 { set f r* } 3 { set f q* } 4 { set f s* } 5 { set f i* }
+        0 { set f cu* } 2 { set f r* } 3 { set f q* } 4 { set f s* } 5 { set f i* } 16 { set f w* }
         default { return [binary encode base64 $data] }
     }
     binary scan $data $f v
     return [join $v " "]
+}
+
+# A record's value as stim2 is sent it: dserv's own wire form, so a
+# replayed line is the line the rig's stim2 got.  Inside the replay a
+# numeric record is text ("x y", _wire_value and the obs readers), which the
+# input overlay splits; going to stim2 it is packed back and base64-encoded,
+# as dserv sends every numeric type -- stimess and gazewin read a value by
+# its type alone.  Other types pass as they are.
+proc replay::_to_wire {type data} {
+    switch -- $type {
+        0 { set f cu* } 2 { set f r* } 3 { set f q* } 4 { set f s* } 5 { set f i* } 16 { set f w* }
+        default { return $data }
+    }
+    return [binary encode base64 [binary format $f $data]]
 }
 
 proc replay::_read_ess {S fname} {
@@ -882,7 +895,7 @@ proc replay::plan {S args} {
             if {$w1 ne "" && $ts > $w1} break
             # the readers give numbers as text ("x y"), whatever the type
             # (_wire_value; the obs rows): text to inputlay, which splits it
-            if {$type in {0 2 3 4 5}} { set type 1 }
+            if {$type in {0 2 3 4 5 16}} { set type 1 }
             set r [list [expr {$ts + $tick_off}] $nm $type $data]
             if {$w0 ne "" && $ts <= $w0} { dict set before $nm $r; continue }
             lappend inputs $r

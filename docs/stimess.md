@@ -1,6 +1,6 @@
 # stimess: dserv datapoint bindings and the configure prelude
 
-`stimess` is a pure-Tcl package shipped with stim2 (`modules/stimess-1.1.tm`,
+`stimess` is a pure-Tcl package shipped with stim2 (`modules/stimess-1.2.tm`,
 installed beside `workspace` and `stwidget`; `package require stimess` works
 in the app). It replaces the per-protocol copies of "subscribe to a dserv
 datapoint, split its value into globals, read them from the frame script"
@@ -53,7 +53,7 @@ and counted.
 
 | command | |
 |---|---|
-| `stim::bind name fields ?-mode latest\|event? ?-sep ,? ?-handler proc?` | Register forwarding for `name`, install the dispatcher, record the binding. `fields` is a list of field names; the value is split on `-sep` (default `,`) into them. With one field the whole value is stored unsplit. Missing trailing parts read as `""`, extra parts are dropped. `latest` (default) stores only; `event` stores then calls `-handler` with the field values as arguments, once per arrival (`-handler` required). Returns 1 when `dsStimAddMatch` succeeded, 0 when `::dservhost` is unset or the match failed (the binding is still recorded and dispatches). Rebinding a name replaces it and resets its counters. |
+| `stim::bind name fields ?-mode latest\|event? ?-sep ,? ?-handler proc?` | Register forwarding for `name`, install the dispatcher, record the binding. `fields` is a list of field names; the value is split on `-sep` (default `,`) into them. With one field the whole value is stored unsplit. Missing trailing parts read as `""`, extra parts are dropped. A **numeric** datapoint (float, double, short, int, int64: types 2, 3, 4, 5, 16) arrives base64-encoded, as dserv sends every numeric type; it is decoded by its type and its numbers are the parts, so `stim::bind slider/position {x y}` reads the slider's float pair directly and `-sep` does not apply (one field gets the whole number list). A value under a numeric type that is not base64 is counted in `stim::errors`, not read. Bytes (type 0) stay base64. (1.2; 1.1 handed numeric values over undecoded.) `latest` (default) stores only; `event` stores then calls `-handler` with the field values as arguments, once per arrival (`-handler` required). Returns 1 when `dsStimAddMatch` succeeded, 0 when `::dservhost` is unset or the match failed (the binding is still recorded and dispatches). Rebinding a name replaces it and resets its counters. |
 | `stim::get name ?field?` | Latest value of `field` (`""` before the first arrival); error if unbound. Without `field`, a dict of all fields. |
 | `stim::count name` | Arrivals for `name` since it was bound. |
 | `stim::dispatch_count` | Arrivals across all bindings since the package loaded (the watermark a per-frame record can carry). Not reset by unbind. |
