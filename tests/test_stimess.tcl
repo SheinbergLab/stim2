@@ -1,5 +1,5 @@
 #!/usr/bin/env tclsh
-# test_stimess.tcl -- unit test for the stimess package (modules/stimess-1.2.tm)
+# test_stimess.tcl -- unit test for the stimess package (modules/stimess-1.3.tm)
 # under plain tclsh, with no stim2 and no dserv:
 #
 #     tclsh tests/test_stimess.tcl
@@ -12,7 +12,7 @@
 # Prints OK/FAIL lines and a summary; exits non-zero on any failure.
 
 set here [file dirname [file normalize [info script]]]
-set pkg  [file join $here .. modules stimess-1.2.tm]
+set pkg  [file join $here .. modules stimess-1.3.tm]
 
 set ::fails 0
 set ::passes 0
@@ -53,6 +53,18 @@ namespace eval qpcs {
         incr unregistered
         return 1
     }
+    # %get: what dserv holds now, as dserv replies ("1 <line>", or "-1 "
+    # when there is no such datapoint). `current` is that store.
+    variable current {}
+    variable got {}
+    variable get_fails 0
+    proc dsGet {server var} {
+        variable current; variable got; variable get_fails
+        lappend got [list $server $var]
+        if {$get_fails} { set get_fails 0; error "connection refused" }
+        if {[dict exists $current $var]} { return [dict get $current $var] }
+        return "-1 "
+    }
 }
 
 # What stim2's processDSCommands does for one arriving datapoint line
@@ -80,7 +92,7 @@ proc arrive_bin {name type fmt nums {ts 1729000000000000}} {
 proc near {a b} { expr {abs($a - $b) < 1e-6} }
 
 source $pkg
-check "package provide" [expr {[package present stimess] eq "1.2"}]
+check "package provide" [expr {[package present stimess] eq "1.3"}]
 
 # ---- bind without dservhost: recorded, not matched -------------------------
 unset -nocomplain ::dservhost
@@ -290,6 +302,84 @@ stim::unbind ess/flaky
 check "  unbind of unregistered name sends no RemoveMatch" \
     [expr {[llength $qpcs::removed] == $n_removed_before}]
 
+# ---- starting value (1.3): a latest binding reads dserv's current value ----
+# A value dserv published before the bind (slider/full_scale, set once at
+# calibration) never arrives through the match; bind reads it with %get.
+proc reply {name type value {ts 1797292600502299}} {
+    return "1 $name $type $ts [string length $value] {$value}"
+}
+proc reply_bin {name type fmt nums {ts 1797292600502299}} {
+    set bytes [binary format $fmt $nums]
+    return "1 $name $type $ts [string length $bytes] {[binary encode base64 $bytes]}"
+}
+set qpcs::current [dict create \
+    slider/full_scale [reply slider/full_scale 1 9.4163992] \
+    slider/position   [reply_bin slider/position 2 r* {1.5 -2.0}] \
+    ess/seeded/ptr    [reply ess/seeded/ptr 1 3,4,1,0] \
+    ess/seeded/ev     [reply ess/seeded/ev 1 7,8] \
+    ess/seeded/short  "1 ess/seeded/short 1"]
+set qpcs::got {}
+set dc_before [stim::dispatch_count]
+
+set r [stim::bind slider/full_scale {v}]
+check "seed: bind still returns 1" [expr {$r == 1}] "got $r"
+check "seed: %get asked of ::dservhost for the name" \
+    [expr {$qpcs::got eq {{127.0.0.1 slider/full_scale}}}] "got $qpcs::got"
+check "seed: a value published before the bind reads back" \
+    [expr {[stim::get slider/full_scale v] eq "9.4163992"}] \
+    "got [stim::get slider/full_scale v]"
+check "seed: not counted as an arrival" [expr {[stim::count slider/full_scale] == 0}]
+check "seed: dispatch_count unchanged" [expr {[stim::dispatch_count] == $dc_before}]
+check "seed: ::dsVals holds the line a subscription would" \
+    [expr {$::dsVals(slider/full_scale) eq {slider/full_scale 1 1797292600502299 9 9.4163992}}] \
+    "got $::dsVals(slider/full_scale)"
+
+stim::bind slider/position {x y}
+check "seed: a numeric value is decoded" \
+    [expr {[near [stim::get slider/position x] 1.5] && [near [stim::get slider/position y] -2.0]}] \
+    "got [stim::get slider/position]"
+
+stim::bind ess/seeded/ptr {x y show band}
+check "seed: a text value is split on -sep" \
+    [expr {[stim::get ess/seeded/ptr] eq {x 3 y 4 show 1 band 0}}] "got [stim::get ess/seeded/ptr]"
+arrive ess/seeded/ptr "5,6,0,0"
+check "seed: the next arrival replaces it, and counts" \
+    [expr {[stim::get ess/seeded/ptr x] eq "5" && [stim::count ess/seeded/ptr] == 1}]
+
+stim::bind ess/seeded/none {v}
+check "seed: no such datapoint leaves the field empty" \
+    [expr {[stim::get ess/seeded/none v] eq "" && [stim::errors ess/seeded/none] == 0}]
+stim::bind ess/seeded/short {v}
+check "seed: a malformed reply is ignored" [expr {[stim::get ess/seeded/short v] eq ""}]
+set qpcs::get_fails 1
+set r [stim::bind ess/seeded/down {v}]
+check "seed: a failed read is silent and bind returns 1" \
+    [expr {$r == 1 && [stim::get ess/seeded/down v] eq ""}]
+
+set ::seen_ev {}
+proc on_seeded_ev {a b} { lappend ::seen_ev $a $b }
+set qpcs::got {}
+stim::bind ess/seeded/ev {a b} -mode event -handler on_seeded_ev
+check "seed: an event binding is not read" [expr {$qpcs::got eq {}}] "got $qpcs::got"
+check "  and its handler does not run on a stale value" [expr {$::seen_ev eq {}}]
+check "  and its fields stay empty" [expr {[stim::get ess/seeded/ev a] eq ""}]
+
+set qpcs::got {}
+set qpcs::fail_next 1
+stim::bind ess/seeded/nomatch {v}
+check "seed: no read when the match failed" [expr {$qpcs::got eq {}}] "got $qpcs::got"
+set host_was $::dservhost
+unset ::dservhost
+stim::bind ess/seeded/nohost {v}
+set ::dservhost $host_was
+check "seed: no read without ::dservhost" [expr {$qpcs::got eq {}}] "got $qpcs::got"
+
+foreach n {slider/full_scale slider/position ess/seeded/ptr ess/seeded/none ess/seeded/short
+           ess/seeded/down ess/seeded/ev ess/seeded/nomatch ess/seeded/nohost} {
+    stim::unbind $n
+}
+set qpcs::current {}
+
 # ---- bindings table ---------------------------------------------------------
 set b0 [lindex [stim::bindings] 0]
 check "bindings dict has name fields mode sep" \
@@ -409,6 +499,8 @@ set ::deinit_calls 0
 proc stim_deinit {} { incr ::deinit_calls }
 proc stim_init {} { error "the previous script's stim_init must be reset" }
 set qpcs::added {}
+set qpcs::current [dict create ess/dial/pointer [reply ess/dial/pointer 1 9,9,1,0]]
+set qpcs::got {}
 set r [stim::prelude playback]
 check "prelude playback returns its mode" [expr {$r eq "playback"}]
 check "prelude runs the outgoing script's stim_deinit once" [expr {$::deinit_calls == 1}]
@@ -438,6 +530,9 @@ check "playback mouse handlers are no-ops" \
 set r [stim::bind ess/dial/pointer {x y show band}]
 check "playback bind returns 0" [expr {$r == 0}]
 check "playback bind asks no server" [expr {$qpcs::added eq {}}]
+check "playback bind reads no starting value" \
+    [expr {$qpcs::got eq {} && [stim::get ess/dial/pointer x] eq ""}]
+set qpcs::current {}
 check "playback bind is recorded" [expr {[llength [stim::bindings]] == 1}]
 
 # inject: the replay's delivery path, the same line stim2 would build

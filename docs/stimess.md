@@ -1,6 +1,6 @@
 # stimess: dserv datapoint bindings and the configure prelude
 
-`stimess` is a pure-Tcl package shipped with stim2 (`modules/stimess-1.2.tm`,
+`stimess` is a pure-Tcl package shipped with stim2 (`modules/stimess-1.3.tm`,
 installed beside `workspace` and `stwidget`; `package require stimess` works
 in the app). It replaces the per-protocol copies of "subscribe to a dserv
 datapoint, split its value into globals, read them from the frame script"
@@ -53,8 +53,8 @@ and counted.
 
 | command | |
 |---|---|
-| `stim::bind name fields ?-mode latest\|event? ?-sep ,? ?-handler proc?` | Register forwarding for `name`, install the dispatcher, record the binding. `fields` is a list of field names; the value is split on `-sep` (default `,`) into them. With one field the whole value is stored unsplit. Missing trailing parts read as `""`, extra parts are dropped. A **numeric** datapoint (float, double, short, int, int64: types 2, 3, 4, 5, 16) arrives base64-encoded, as dserv sends every numeric type; it is decoded by its type and its numbers are the parts, so `stim::bind slider/position {x y}` reads the slider's float pair directly and `-sep` does not apply (one field gets the whole number list). A value under a numeric type that is not base64 is counted in `stim::errors`, not read. Bytes (type 0) stay base64. (1.2; 1.1 handed numeric values over undecoded.) `latest` (default) stores only; `event` stores then calls `-handler` with the field values as arguments, once per arrival (`-handler` required). Returns 1 when `dsStimAddMatch` succeeded, 0 when `::dservhost` is unset or the match failed (the binding is still recorded and dispatches). Rebinding a name replaces it and resets its counters. |
-| `stim::get name ?field?` | Latest value of `field` (`""` before the first arrival); error if unbound. Without `field`, a dict of all fields. |
+| `stim::bind name fields ?-mode latest\|event? ?-sep ,? ?-handler proc?` | Register forwarding for `name`, install the dispatcher, record the binding. `fields` is a list of field names; the value is split on `-sep` (default `,`) into them. With one field the whole value is stored unsplit. Missing trailing parts read as `""`, extra parts are dropped. A **numeric** datapoint (float, double, short, int, int64: types 2, 3, 4, 5, 16) arrives base64-encoded, as dserv sends every numeric type; it is decoded by its type and its numbers are the parts, so `stim::bind slider/position {x y}` reads the slider's float pair directly and `-sep` does not apply (one field gets the whole number list). A value under a numeric type that is not base64 is counted in `stim::errors`, not read. Bytes (type 0) stay base64. (1.2; 1.1 handed numeric values over undecoded.) `latest` (default) stores only; `event` stores then calls `-handler` with the field values as arguments, once per arrival (`-handler` required). Returns 1 when `dsStimAddMatch` succeeded, 0 when `::dservhost` is unset or the match failed (the binding is still recorded and dispatches). Rebinding a name replaces it and resets its counters. A `latest` binding starts from the datapoint's current value (1.3; see [Starting value](#starting-value)). |
+| `stim::get name ?field?` | Latest value of `field` (for a `latest` binding, the value dserv held at bind time until the first arrival; `""` when there was none); error if unbound. Without `field`, a dict of all fields. |
 | `stim::count name` | Arrivals for `name` since it was bound. |
 | `stim::dispatch_count` | Arrivals across all bindings since the package loaded (the watermark a per-frame record can carry). Not reset by unbind. |
 | `stim::errors name` | Handler errors swallowed for `name`. `stim::last_error name` gives the most recent message. |
@@ -71,6 +71,37 @@ Only `dsStimRemoveMatch` is used to undo a binding. `dsStimUnregister` would
 drop stim2's whole client registration, including matches a script made on
 its own, so `unbind` never calls it; the live prelude does, once, at the
 start of a load, which is where a clean slate is wanted.
+
+## Starting value
+
+A subscription delivers a datapoint only when it is next published. A
+datapoint dserv sets once and then leaves alone -- `slider/full_scale`, set
+when the slider is calibrated -- therefore read `""` after a bind until
+something republished it. ESS's `file_open` does republish a declared
+input's config, so a stim that needed one worked with a data file open and
+not without (joystick/motiondir's live stick, 2026-12).
+
+From 1.3, `stim::bind` on a `latest` binding reads the current value once,
+right after `dsStimAddMatch`, with `qpcs::dsGet` (`%get` on port 4620). The
+reply is `1 <name> <type> <timestamp> <length> {<value>}`, or `-1` when the
+datapoint does not exist; after the status it is the line a subscription
+delivers, so it goes through `stim::dispatch` and is decoded and split the
+same way. Then:
+
+- It is a read for this stim2 only. Nothing is republished, so no other
+  subscriber, ESS callback or open data file sees it. (A `dservTouch` after
+  the bind would have been seen by all of them.)
+- It is not an arrival: `stim::count` and `stim::dispatch_count` are not
+  moved, so live and replayed counts still agree.
+- A datapoint that does not exist yet leaves the fields `""`; any failure
+  of the read is silent.
+- An update published between the match and the read is dispatched after
+  the read. It is never newer than what the read returned, so the newest
+  value is what remains.
+- `event` bindings are not seeded: a handler runs once per real event,
+  never on a stale one (a saccade, a door press).
+- Under `stim::prelude playback` nothing is read; a replay feeds values
+  through `stim::inject`.
 
 ## The prelude
 

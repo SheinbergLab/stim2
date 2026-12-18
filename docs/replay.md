@@ -271,5 +271,5 @@ the split.
 
 This script is the reference for the WebAssembly viewer: the same five
 record types, the same order of operations, `stim::inject` as the delivery
-path, and the same limits. A browser build that ships `stimess-1.2.tm` in
+path, and the same limits. A browser build that ships `stimess-1.3.tm` in
 its filesystem can evaluate exactly what this script sends.

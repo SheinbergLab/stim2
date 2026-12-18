@@ -1,4 +1,4 @@
-# stimess-1.2.tm
+# stimess-1.3.tm
 # Declarative bindings from dserv datapoints to stim2 script state, and the
 # configure prelude that connects a stim script to dserv (or, for a replay,
 # stands in for it).
@@ -53,6 +53,20 @@
 #       not (::dservhost unset, or dsStimAddMatch failed); the binding is
 #       recorded and dispatches locally either way. Rebinding a name
 #       replaces its binding and resets its counters.
+#       A -mode latest binding starts from the datapoint's CURRENT value
+#       (1.3): once the match is in, bind reads it with qpcs::dsGet and
+#       stores it as an arrival would be stored. Without that, a datapoint
+#       dserv publishes once and then leaves alone (slider/full_scale, set
+#       at calibration) read "" until something republished it -- in
+#       practice until a data file opened. The read goes to this stim2
+#       only: nothing is republished, so no other subscriber, ESS callback
+#       or open data file sees it. It is not an arrival: stim::count and
+#       stim::dispatch_count do not move. A datapoint that does not exist
+#       yet leaves the fields "". An update published between the match
+#       and the read is dispatched after it, and is never newer than what
+#       the read returned, so the latest value still wins. -mode event
+#       bindings are not seeded: a handler must run once per real event,
+#       never on a stale one. Nothing is read under a playback prelude.
 #
 #   stim::get name ?field?
 #       Latest value of `field` ("" before anything arrived); error if
@@ -121,7 +135,7 @@
 # Nothing in the existing dsStimAddMatch + ::dsCmds path changes; scripts
 # that set ::dsCmds themselves keep working beside this package.
 
-package provide stimess 1.2
+package provide stimess 1.3
 
 namespace eval ::stim {
     # Per-binding tables, keyed by datapoint name
@@ -306,6 +320,31 @@ proc ::stim::bind {name flist args} {
         return 0
     }
     set registered($name) 1
+    if {$m eq "latest"} { seed $name }
+    return 1
+}
+
+# A latest-mode binding's starting value (see stim::bind): the datapoint as
+# dserv holds it now, read for this stim2 alone. %get replies
+# "1 <name> <type> <timestamp> <length> {<value>}" -- after the status, the
+# very line a subscription delivers -- or "-1" when there is no such
+# datapoint. Goes through dispatch so it is decoded and split exactly as an
+# arrival is, then takes back the counts: it did not arrive. Never raises; 1
+# when a value was stored.
+proc ::stim::seed {name} {
+    variable count
+    variable dispatch_count
+    if {[catch {
+        set reply [qpcs::dsGet $::dservhost $name]
+        set ok [expr {[lindex $reply 0] eq "1" && [llength $reply] == 6}]
+    }] || !$ok} {
+        return 0
+    }
+    set line [lrange $reply 1 end]
+    set ::dsVals($name) $line
+    dispatch $name {*}$line
+    incr count($name) -1
+    incr dispatch_count -1
     return 1
 }
 
