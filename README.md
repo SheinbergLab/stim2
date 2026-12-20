@@ -238,6 +238,14 @@ or on command), for a photodiode taped over it: the light edge that dserv's
 default and at every script load.
 See [docs/photopatch.md](docs/photopatch.md).
 
+## Dual-head development box
+
+One Linux box can run a desktop (with a browser on ess_control.html) on
+one monitor and stim2 alone, fullscreen, on the other. The GPU is split
+into two X screens (ZaphodHeads), so no window can reach the stim monitor
+and a touchscreen is confined to it. A drop-in reuses the packaged
+`stim2.service`. See [docs/dualhead.md](docs/dualhead.md).
+
 ## Linux Systemd Service
 
 For dedicated stimulus presentation systems (e.g., Raspberry Pi, embedded Linux), stim2 can run as a systemd service using [Cage](https://github.com/cage-kiosk/cage) as a minimal Wayland compositor.

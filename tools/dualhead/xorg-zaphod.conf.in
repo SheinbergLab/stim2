@@ -1,0 +1,47 @@
+# Two X screens from one GPU (ZaphodHeads), written by
+# /usr/local/stim2/tools/dualhead/install-dualhead.sh from
+# /etc/default/stim2-dualhead. Edit that file and re-run the installer
+# rather than this one.
+#
+#   :0.0  the desktop (@DESK_OUTPUT@): window manager, browser
+#   :0.1  stim2 alone (@STIM_OUTPUT@): no window manager, so nothing can
+#         be moved onto or off it
+#
+# Output names are the modesetting driver's (HDMI-1, DP-1), not the
+# kernel's (HDMI-A-1). Xinerama stays off: with it the two would merge
+# back into one screen.
+
+Section "Device"
+    Identifier "dualhead-desk"
+    Driver     "modesetting"
+    BusID      "@GPU_BUSID@"
+    Screen     0
+    Option     "ZaphodHeads" "@DESK_OUTPUT@"
+EndSection
+
+Section "Device"
+    Identifier "dualhead-stim"
+    Driver     "modesetting"
+    BusID      "@GPU_BUSID@"
+    Screen     1
+    Option     "ZaphodHeads" "@STIM_OUTPUT@"
+EndSection
+
+Section "Screen"
+    Identifier "desk"
+    Device     "dualhead-desk"
+EndSection
+
+Section "Screen"
+    Identifier "stim"
+    Device     "dualhead-stim"
+EndSection
+
+# stim RightOf desk: start-stim2-dualhead.sh maps a touchscreen onto the
+# right-hand part of the combined desktop, so keep the two in step
+Section "ServerLayout"
+    Identifier "dualhead"
+    Screen     0 "desk"
+    Screen     1 "stim" RightOf "desk"
+    Option     "Xinerama" "off"
+EndSection

@@ -1,0 +1,173 @@
+# Dual-head stim2 box (ZaphodHeads)
+
+One Linux box, one GPU, two monitors: a small desktop with a browser
+(ess_control.html) on one, stim2 alone and fullscreen on the other. Made
+for development machines such as a MeLE Quieter4C (Intel N100, two HDMI
+ports and USB-C DisplayPort) that run dserv and stim2 together.
+
+Files: `tools/dualhead/`. Platform: amd64, Debian trixie, Xorg with the
+`modesetting` driver, stim2 installed from its .deb.
+
+## Why two X screens
+
+The packaged `stim2.service` runs its own X server (`xinit … :0 vt1`)
+with stim2 as its only client. Only one X server can drive a GPU's
+outputs, so a desktop cannot run beside it as a second server.
+
+A single X screen across both monitors (plain xrandr) would work, but the
+stim monitor is then part of the desktop: windows, popups and
+notifications can land on it, and the window manager can move stim2.
+ZaphodHeads splits the one GPU into two X screens of the same server:
+
+| Screen | Output | Runs |
+|--------|--------|------|
+| `:0.0` | `DESK_OUTPUT` | Openbox and Chromium, at normal priority |
+| `:0.1` | `STIM_OUTPUT` | stim2 `-F`, nothing else (no window manager) |
+
+No window can cross between X screens, so nothing reaches the stim monitor
+and stim2 cannot be moved off it. stim2 needs no changes: `-F` goes
+fullscreen on the only monitor `:0.1` has.
+
+## Install
+
+```
+sudo sh tools/dualhead/install-dualhead.sh            # lists the outputs
+sudo sh tools/dualhead/install-dualhead.sh --desk HDMI-1 --stim HDMI-2
+```
+
+Names are the `modesetting` driver's (`HDMI-1`, `DP-1`), not the kernel's
+(`HDMI-A-1`). The installer:
+
+- installs openbox, chromium, xinput, x11-utils, x11-xserver-utils and
+  mesa-utils
+- copies `tools/dualhead` to `/usr/local/stim2/tools/dualhead`
+- seeds `/etc/default/stim2-dualhead` (outputs, touchscreen, desktop)
+- writes `/etc/X11/xorg.conf.d/20-stim2-dualhead.conf` (the two screens)
+- adds `/etc/systemd/system/stim2.service.d/dualhead.conf`, a drop-in
+  that points the packaged unit at `start-stim2-dualhead.sh`
+
+The unit stays `stim2.service`, with its chrony wait, realtime scheduling
+and restart policy, so `systemctl restart stim2` and the stim2 agent work
+as on any box. Package upgrades replace the unit but not the drop-in.
+
+To change the outputs or GPU, edit `/etc/default/stim2-dualhead` and run
+the installer again. Other settings take effect at
+`sudo systemctl restart stim2`. The stim screen's refresh rate is
+`STIM2_REFRESH` in `/etc/default/stim2`. If the monitor can't do that
+rate, stim2 runs at the rate the screen actually has.
+
+To go back to one head: `sudo sh /usr/local/stim2/tools/dualhead/install-dualhead.sh --remove`.
+
+## The session
+
+`start-stim2-dualhead.sh` is the xinit client:
+
+1. Starts `DESK_WM` and `DESK_BROWSER DESK_URL` on `:0.0`. The unit runs
+   everything at `SCHED_FIFO` 50, which is right for stim2 and the X
+   server, so the desktop is dropped to normal scheduling with `chrt`.
+2. Maps touchscreens onto the stim screen (below).
+3. Sets the stim screen's refresh rate and runs stim2 on `:0.1`,
+   restarting it if it exits. A stim2 exit leaves the desktop up;
+   `systemctl restart stim2` restarts everything.
+
+The desktop runs as the `stim` user, with its browser profile in
+`/var/lib/stim`.
+
+## Touchscreens
+
+stim2 reads touch as mouse events, and X turns touchscreen input into
+mouse events for it. With two X screens, X scales an absolute device to
+the bounding box of both: desk on the left, stim `RightOf` it, tops
+aligned. The session sets each touchscreen's
+`Coordinate Transformation Matrix` to the stim part of that box:
+
+```
+[ Ws/(Wd+Ws)  0           Wd/(Wd+Ws) ]
+[ 0           Hs/max(H)   0          ]
+[ 0           0           1          ]
+```
+
+where `Wd` and `Ws` are the widths of the desk and stim screens, `Hs` is
+the stim screen's height, and `max(H)` is the taller screen's height.
+A touch then lands on `:0.1` wherever the mouse pointer is. Both screens
+share one pointer, so a touch moves the desktop's cursor onto the stim
+screen, where stim2 hides it.
+
+By default every device udev marks `ID_INPUT_TOUCHSCREEN=1` is mapped. To
+pick by name instead, set `TOUCH_DEVICE` in `/etc/default/stim2-dualhead`
+(one `xinput list` name per line). A touchscreen plugged in later is
+mapped within about 3 s. The journal says what was mapped:
+`journalctl -u stim2 | grep touch`.
+
+## Day-one checks
+
+The `modesetting` driver is rarely run with ZaphodHeads, so check it on
+the hardware before relying on it:
+
+```
+sh /usr/local/stim2/tools/dualhead/check-dualhead.sh
+```
+
+1. **Both screens render on the GPU.** `:0.1` must report the Intel GPU
+   (Mesa's `iris` driver), not `llvmpipe`. If it shows `llvmpipe`, this
+   setup is not usable on this box; remove it and fall back to labwc
+   (see `labwc/`, which already maps a touchscreen to one output).
+2. **Each screen has only its own output**, at the expected mode and rate.
+3. **Touch:** the touchscreen shows a non-identity matrix. Then touch the
+   stim monitor's corners with the mouse pointer parked on the desktop,
+   and check that the touches land in stim2 (its mouse/touch handlers,
+   or `overlay set touch -show 1` in a mirror).
+
+Also look at stim2's swap timing in the journal (`journalctl -u stim2`).
+Each X screen has its own CRTC, so stim2's swaps should sync to the stim
+monitor alone.
+
+## From a blank box: the MeLE Quieter4C
+
+The first box set up this way (2026-12-20): a MeLE Quieter4C (Intel
+N100, 8 GB, 115 GB eMMC, Realtek RTL8111 Ethernet with no hardware PTP
+timestamps). Desk monitor: a 15.6" 1920x1080 on `DP-1`. Stim monitor:
+a 7" 1024x600 panel on `HDMI-1` with a `yldzkj USB2IIC_CTP_CONTROL` USB
+touchscreen. The kernel lists four outputs (`DP-1`, `HDMI-A-1..3`)
+for two physical HDMI ports and one USB-C port, so plug in both monitors
+and let the installer show which output each one is on.
+
+1. **Debian 13 netinst**, at the box. Leave the root password empty, so
+   sudo is set up for the first user. Under software selection, keep only
+   "SSH server" and "standard system utilities": no desktop, because the
+   session brings its own. If the installer reports missing `iwlwifi`
+   files, answer No. The wired network needs no firmware, and the
+   installed system gets `firmware-iwlwifi` anyway.
+2. **Access from the Mac:** `ssh-copy-id -i ~/.ssh/id_ed25519.pub HOST`.
+   Pass `-i`: without it ssh-copy-id sends the newest `.pub` file in
+   `~/.ssh`, which may not be the key ssh offers.
+3. **Updates:** `sudo apt-get update && sudo apt-get full-upgrade`.
+4. **dserv, stim2 and dlsh** from the registry, as an in-cage box (that
+   profile leaves `stim2.service` enabled, which the drop-in needs; `dev`
+   disables it):
+   ```
+   curl -sSL "https://dserv.net/setup?profile=incage" | bash -s -- --workgroup brown-sheinberg --scripts
+   ```
+   Agents before the unzip fix skip the script sync on a minimal install.
+   `sudo apt install unzip`, then re-run with `--scripts-only`.
+5. **The two heads**, from a stim2 checkout copied to the box:
+   ```
+   sudo sed -i 's/^STIM2_REFRESH=.*/STIM2_REFRESH=60/' /etc/default/stim2
+   sudo sh dualhead/install-dualhead.sh --desk DP-1 --stim HDMI-1
+   sh /usr/local/stim2/tools/dualhead/check-dualhead.sh
+   ```
+
+Result: both screens render on the GPU (`Mesa Intel(R) Graphics (ADL-N)`,
+glamor on both), stim2 and Xorg at `SCHED_FIFO`, Openbox and Chromium at
+`SCHED_OTHER`, and the touchscreen mapped to
+`0.347826 0 0.652174 0 0.555556 0 0 0 1`.
+
+## Limits
+
+- Both heads share one GPU. A busy ess_control.html (canvases, video) can
+  still cost stim2 frames. This setup isolates windows, not GPU time.
+- If the desktop monitor is unplugged at start, Xorg still creates `:0.0`
+  at a fallback size, and the touch matrix is computed from that size.
+  Restart stim2 after plugging it in.
+- Fine for development. A rig whose timing matters should keep stim2 on a
+  box of its own, as office-stim does.
