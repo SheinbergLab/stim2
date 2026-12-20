@@ -92,16 +92,16 @@ done
 # (menu gives Openbox's right-click root menu its Debian entries)
 echo "installing openbox, chromium, xterm and the X utilities"
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    openbox menu chromium xterm x11-xserver-utils x11-utils xinput mesa-utils >/dev/null
+    openbox menu chromium xterm python3 x11-xserver-utils x11-utils xinput mesa-utils >/dev/null
 
 # the tools
 if [ "$HERE" != "$DEST" ]; then
     mkdir -p "$DEST"
     cp "$HERE"/install-dualhead.sh "$HERE"/start-stim2-dualhead.sh "$HERE"/start-desk.sh \
        "$HERE"/check-dualhead.sh "$HERE"/xorg-zaphod.conf.in "$HERE"/stim2-dualhead.conf \
-       "$HERE"/stim2-desk.service.in "$HERE"/stim2-dualhead.default "$DEST"/
+       "$HERE"/stim2-desk.service.in "$HERE"/stim2-dualhead.default "$HERE"/pointer-barrier.py "$DEST"/
 fi
-chmod 755 "$DEST"/*.sh
+chmod 755 "$DEST"/*.sh "$DEST"/*.py
 
 # settings
 SEEDED=''

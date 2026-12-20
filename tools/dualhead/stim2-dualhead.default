@@ -21,6 +21,11 @@ GPU_BUSID=
 # Plugged in later, one is mapped within a few seconds.
 TOUCH_DEVICE=
 
+# 1: a pointer barrier on the desktop's right edge keeps the mouse off the
+# stim screen, where stim2 hides the cursor (touch is not affected); 0: the
+# mouse can cross over
+POINTER_BARRIER=1
+
 # the desktop (:0.0): stim2-desk.service runs it as DESK_USER, at normal
 # (not realtime) priority. DESK_USER is the box's developer, who edits and
 # syncs ~/systems/ess; changing it means re-running the installer (it is

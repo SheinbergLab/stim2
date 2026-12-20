@@ -142,6 +142,22 @@ pick by name instead, set `TOUCH_DEVICE` in `/etc/default/stim2-dualhead`
 mapped within about 3 s. The journal says what was mapped:
 `journalctl -u stim2 | grep touch`.
 
+## The mouse stays on the desktop
+
+The screens are side by side, so a mouse pushed past the desktop's right
+edge would cross onto the stim screen, where stim2 hides the cursor, and
+seem to vanish. `pointer-barrier.py` holds an XFixes pointer barrier on
+that edge for the life of the session. It is the mechanism desktops use
+for edge resistance and hot corners. A barrier stops relative motion (a
+mouse) but not absolute input, so a touch still lands on the stim screen.
+After a touch, the shared cursor is on the stim screen; moving the mouse
+left brings it back.
+
+The helper is a few lines of Python calling libX11 and libXfixes through
+ctypes, so it needs nothing compiled. Turn it off with `POINTER_BARRIER=0`
+in `/etc/default/stim2-dualhead`. To check it is up:
+`journalctl -u stim2 | grep pointer-barrier`.
+
 ## Day-one checks
 
 The `modesetting` driver is rarely run with ZaphodHeads, so check it on

@@ -8,13 +8,15 @@
 #         the box's developer (start-desk.sh), once this server is up
 #   :0.1  stim2 alone, fullscreen, restarted here if it exits
 #
-# and any touchscreen is confined to the stim screen. Settings:
+# and any touchscreen is confined to the stim screen, while a pointer
+# barrier keeps the mouse on the desktop (pointer-barrier.py). Settings:
 # /etc/default/stim2-dualhead, plus STIM2_REFRESH from /etc/default/stim2.
 
 STIM2_REFRESH=120
 [ -r /etc/default/stim2 ] && . /etc/default/stim2
 
 TOUCH_DEVICE=
+POINTER_BARRIER=1
 [ -r /etc/default/stim2-dualhead ] && . /etc/default/stim2-dualhead
 
 STIM=:0.1
@@ -80,6 +82,18 @@ map_touch() {      # runs for the life of the session; rescans on hotplug
 }
 
 ( chrt --other --pid 0 "$BASHPID"; map_touch ) &
+
+# -- the mouse stays on the desktop -------------------------------------------
+#
+# The screens are side by side, so the mouse could leave the desktop's right
+# edge onto the stim screen, where stim2 hides the cursor. A barrier on that
+# edge stops a mouse but not the touchscreen (absolute input). Off with
+# POINTER_BARRIER=0.
+
+if [ "$POINTER_BARRIER" = 1 ]; then
+    ( chrt --other --pid 0 "$BASHPID"
+      exec python3 "$(dirname "$0")/pointer-barrier.py" ) &
+fi
 
 # -- stim2 on its own screen --------------------------------------------------
 
