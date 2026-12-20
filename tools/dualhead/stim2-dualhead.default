@@ -21,9 +21,12 @@ GPU_BUSID=
 # Plugged in later, one is mapped within a few seconds.
 TOUCH_DEVICE=
 
-# the desktop (:0.0), started as the stim user at normal (not realtime)
-# priority. DESK_WM empty runs no window manager; DESK_URL empty opens no
-# browser.
+# the desktop (:0.0): stim2-desk.service runs it as DESK_USER, at normal
+# (not realtime) priority. DESK_USER is the box's developer, who edits and
+# syncs ~/systems/ess; changing it means re-running the installer (it is
+# the unit's User=). DESK_WM empty runs no window manager; DESK_URL empty
+# opens no browser.
+DESK_USER=stim
 DESK_WM=openbox
-DESK_BROWSER="chromium --no-first-run"
+DESK_BROWSER="chromium --no-first-run --password-store=basic"
 DESK_URL=http://localhost:2565/ess_control.html

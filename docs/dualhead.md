@@ -21,7 +21,7 @@ ZaphodHeads splits the one GPU into two X screens of the same server:
 
 | Screen | Output | Runs |
 |--------|--------|------|
-| `:0.0` | `DESK_OUTPUT` | Openbox and Chromium, at normal priority |
+| `:0.0` | `DESK_OUTPUT` | Openbox, Chromium and xterm, as the developer (`DESK_USER`), at normal priority |
 | `:0.1` | `STIM_OUTPUT` | stim2 `-F`, nothing else (no window manager) |
 
 No window can cross between X screens, so nothing reaches the stim monitor
@@ -30,21 +30,43 @@ fullscreen on the only monitor `:0.1` has.
 
 ## Install
 
+On a fresh Debian box, one command does everything: dserv, stim2, dlsh
+and the two heads. It uses the registry's `deskrig` profile:
+
 ```
-sudo sh tools/dualhead/install-dualhead.sh            # lists the outputs
-sudo sh tools/dualhead/install-dualhead.sh --desk HDMI-1 --stim HDMI-2
+curl -sSL "https://dserv.net/setup?profile=deskrig&desk=DP-1&stim=HDMI-1" | bash -s -- --workgroup WG
+```
+
+`desk` is the desktop monitor's output and `stim` is stim2's. If you
+don't know the output names yet, leave both out. The box is still set up,
+with stim2 on one screen, and the end of the run lists the outputs and
+the command to finish with. `--desk OUTPUT --stim OUTPUT` after `--` work
+as well as the URL. A re-run without them keeps the outputs the box
+already has, which are recorded in `/etc/dserv-agent/box.conf`. The
+desktop runs as whoever ran the command (`--user USER` picks someone
+else). The profile installs the stim2 package, which ships
+`tools/dualhead`, and then runs the installer below with those outputs.
+Retyping the box to another profile removes the dual-head setup again.
+
+The installer can also be run by hand on a box that already has stim2:
+
+```
+sudo sh /usr/local/stim2/tools/dualhead/install-dualhead.sh            # lists the outputs
+sudo sh /usr/local/stim2/tools/dualhead/install-dualhead.sh --desk HDMI-1 --stim HDMI-2 [--desk-user USER]
 ```
 
 Names are the `modesetting` driver's (`HDMI-1`, `DP-1`), not the kernel's
 (`HDMI-A-1`). The installer:
 
-- installs openbox, chromium, xinput, x11-utils, x11-xserver-utils and
-  mesa-utils
+- installs openbox, menu, chromium, xterm, xinput, x11-utils,
+  x11-xserver-utils and mesa-utils
 - copies `tools/dualhead` to `/usr/local/stim2/tools/dualhead`
 - seeds `/etc/default/stim2-dualhead` (outputs, touchscreen, desktop)
 - writes `/etc/X11/xorg.conf.d/20-stim2-dualhead.conf` (the two screens)
 - adds `/etc/systemd/system/stim2.service.d/dualhead.conf`, a drop-in
   that points the packaged unit at `start-stim2-dualhead.sh`
+- writes `/etc/systemd/system/stim2-desk.service`, the desktop as
+  `DESK_USER`, and turns on lingering for that user
 
 The unit stays `stim2.service`, with its chrony wait, realtime scheduling
 and restart policy, so `systemctl restart stim2` and the stim2 agent work
@@ -60,18 +82,39 @@ To go back to one head: `sudo sh /usr/local/stim2/tools/dualhead/install-dualhea
 
 ## The session
 
-`start-stim2-dualhead.sh` is the xinit client:
+Two units share the one X server.
 
-1. Starts `DESK_WM` and `DESK_BROWSER DESK_URL` on `:0.0`. The unit runs
-   everything at `SCHED_FIFO` 50, which is right for stim2 and the X
-   server, so the desktop is dropped to normal scheduling with `chrt`.
-2. Maps touchscreens onto the stim screen (below).
-3. Sets the stim screen's refresh rate and runs stim2 on `:0.1`,
+`stim2.service` runs as the `stim` user at `SCHED_FIFO` 50. Its xinit
+client, `start-stim2-dualhead.sh`:
+
+1. Maps touchscreens onto the stim screen (below).
+2. Sets the stim screen's refresh rate and runs stim2 on `:0.1`,
    restarting it if it exits. A stim2 exit leaves the desktop up;
    `systemctl restart stim2` restarts everything.
 
-The desktop runs as the `stim` user, with its browser profile in
-`/var/lib/stim`.
+`stim2-desk.service` runs `start-desk.sh` as `DESK_USER`, at normal
+scheduling. It waits for the X server, then starts `DESK_WM` and
+`DESK_BROWSER DESK_URL` on `:0.0`. It is started and stopped with
+`stim2.service`, and restarts if the window manager exits.
+
+### Why the desktop has its own user
+
+`DESK_USER` is the box's developer, the user who owns `~/systems/ess`.
+The installer defaults it to whoever ran sudo on the first run.
+Running the desktop as that user, not as `stim`, means:
+- The browser profile, including the dserv.net login, lives in their home.
+- A terminal on the desktop can edit their scripts and run git and
+  `dservctl`.
+- Files they create stay theirs.
+
+Syncing from ess_control.html also keeps ownership right. dserv runs as
+root and writes the files, but it gives each file the owner of its
+directory (`ess::fix_file_ownership`), so the tree has to be owned by
+`DESK_USER`, as the bootstrap's script sync leaves it.
+
+The X server takes connections from any local user (xinit starts it
+without an auth file), which is what lets the two users share it. That is
+fine on a development box, but don't add untrusted accounts to it.
 
 ## Touchscreens
 
@@ -142,9 +185,14 @@ and let the installer show which output each one is on.
    Pass `-i`: without it ssh-copy-id sends the newest `.pub` file in
    `~/.ssh`, which may not be the key ssh offers.
 3. **Updates:** `sudo apt-get update && sudo apt-get full-upgrade`.
-4. **dserv, stim2 and dlsh** from the registry, as an in-cage box (that
-   profile leaves `stim2.service` enabled, which the drop-in needs; `dev`
-   disables it):
+4. **dserv, stim2, dlsh and the two heads.** On a new box, do steps 4
+   and 5 with one command, the `deskrig` profile (see Install):
+   ```
+   curl -sSL "https://dserv.net/setup?profile=deskrig&desk=DP-1&stim=HDMI-1" | bash -s -- --workgroup brown-sheinberg --scripts
+   ```
+   The MeLE predates that profile, so it was set up in two steps, first as
+   an in-cage box (that profile leaves `stim2.service` enabled, which the
+   drop-in needs; `dev` disables it):
    ```
    curl -sSL "https://dserv.net/setup?profile=incage" | bash -s -- --workgroup brown-sheinberg --scripts
    ```
@@ -153,13 +201,27 @@ and let the installer show which output each one is on.
 5. **The two heads**, from a stim2 checkout copied to the box:
    ```
    sudo sed -i 's/^STIM2_REFRESH=.*/STIM2_REFRESH=60/' /etc/default/stim2
-   sudo sh dualhead/install-dualhead.sh --desk DP-1 --stim HDMI-1
+   sudo sh dualhead/install-dualhead.sh --desk DP-1 --stim HDMI-1   # desktop as you
    sh /usr/local/stim2/tools/dualhead/check-dualhead.sh
    ```
+   A box set up this way can still be moved to the profile:
+   `curl -sSL "https://dserv.net/setup?profile=deskrig" | bash` keeps
+   the outputs from `/etc/default/stim2-dualhead` and records them in
+   box.conf. Re-running the `incage` profile leaves a hand-made dual-head
+   alone.
+
+6. **dservctl** for the developer: copy `~/.dservctl` (registry,
+   workgroup, user) from your other machine. Run it from inside a system,
+   since `dservctl diff` and `sync` default to the current directory:
+   `cd ~/systems/ess/prf && dservctl diff prf`. Check that the whole tree
+   is yours with `find ~/systems ! -user $USER`, which should print
+   nothing. A script sync cut short (on the MeLE, a TLS read error from
+   curl) can leave files root-owned until it is run again.
 
 Result: both screens render on the GPU (`Mesa Intel(R) Graphics (ADL-N)`,
-glamor on both), stim2 and Xorg at `SCHED_FIFO`, Openbox and Chromium at
-`SCHED_OTHER`, and the touchscreen mapped to
+glamor on both), stim2 and Xorg at `SCHED_FIFO` (stim2 as `stim`),
+Openbox and Chromium at `SCHED_OTHER` as the developer, and the
+touchscreen mapped to
 `0.347826 0 0.652174 0 0.555556 0 0 0 1`.
 
 ## Limits

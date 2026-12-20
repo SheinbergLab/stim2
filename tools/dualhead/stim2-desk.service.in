@@ -1,0 +1,24 @@
+# The desktop of a dual-head stim2 box (:0.0), as @DESK_USER@. Written by
+# install-dualhead.sh from DESK_USER in /etc/default/stim2-dualhead.
+#
+# It rides with stim2.service, which owns the X server: started when stim2
+# starts (WantedBy), stopped when it stops (BindsTo), restarted when it
+# restarts (PartOf). Normal scheduling, unlike stim2.service's realtime.
+[Unit]
+Description=stim2 dual-head desktop on :0.0 (as @DESK_USER@)
+BindsTo=stim2.service
+PartOf=stim2.service
+After=stim2.service
+
+[Service]
+Type=simple
+User=@DESK_USER@
+WorkingDirectory=~
+ExecStart=/usr/local/stim2/tools/dualhead/start-desk.sh
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=stim2.service

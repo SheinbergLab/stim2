@@ -4,7 +4,8 @@
 # dualhead.conf drop-in (install-dualhead.sh). The X server has two
 # screens from one GPU (ZaphodHeads, /etc/X11/xorg.conf.d/20-stim2-dualhead.conf):
 #
-#   :0.0  the desktop: a window manager and a browser, at normal priority
+#   :0.0  the desktop -- not started here: stim2-desk.service runs it as
+#         the box's developer (start-desk.sh), once this server is up
 #   :0.1  stim2 alone, fullscreen, restarted here if it exits
 #
 # and any touchscreen is confined to the stim screen. Settings:
@@ -14,32 +15,13 @@ STIM2_REFRESH=120
 [ -r /etc/default/stim2 ] && . /etc/default/stim2
 
 TOUCH_DEVICE=
-DESK_WM=openbox
-DESK_BROWSER="chromium --no-first-run"
-DESK_URL=http://localhost:2565/ess_control.html
 [ -r /etc/default/stim2-dualhead ] && . /etc/default/stim2-dualhead
 
-DESK=:0.0
 STIM=:0.1
 
 log() { echo "start-stim2-dualhead: $*" >&2; }
 
-# The unit runs xinit, and so everything started here, at SCHED_FIFO 50.
-# That is right for stim2 (and the X server), wrong for a browser: the
-# desktop drops to normal scheduling.
-normal() { chrt --other 0 "$@"; }
-
 sleep 1
-
-# -- the desktop -------------------------------------------------------------
-
-if [ -n "$DESK_WM" ]; then
-    DISPLAY=$DESK normal $DESK_WM &
-fi
-if [ -n "$DESK_BROWSER" ] && [ -n "$DESK_URL" ]; then
-    # shellcheck disable=SC2086  # DESK_BROWSER is a command and its flags
-    DISPLAY=$DESK normal $DESK_BROWSER "$DESK_URL" >/dev/null 2>&1 &
-fi
 
 # -- touchscreens onto the stim screen ----------------------------------------
 #

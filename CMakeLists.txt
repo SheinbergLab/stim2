@@ -665,10 +665,13 @@ else()
 
     # The replay, render-server and live-mirror drivers (dlsh scripts) and
     # their shared frame-locked core; tools/mirror/install-mirror.sh sets a
-    # box up as a mirror from them (docs/mirror.md). Nothing is enabled by
-    # the package.
+    # box up as a mirror from them (docs/mirror.md). tools/dualhead is the
+    # two-monitor desk rig (desktop + stim2 as two X screens of one GPU);
+    # tools/dualhead/install-dualhead.sh, or the dserv bootstrap's deskrig
+    # profile, sets it up (docs/dualhead.md). Nothing is enabled by the
+    # package.
     install(
-	DIRECTORY tools/lib tools/replay tools/render tools/mirror
+	DIRECTORY tools/lib tools/replay tools/render tools/mirror tools/dualhead
 	DESTINATION "/usr/local/stim2/tools"
 	USE_SOURCE_PERMISSIONS
 	COMPONENT stim2
