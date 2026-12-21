@@ -30,8 +30,9 @@ POINTER_BARRIER=1
 # (not realtime) priority. DESK_USER is the box's developer, who edits and
 # syncs ~/systems/ess; changing it means re-running the installer (it is
 # the unit's User=). DESK_WM empty runs no window manager; DESK_URL empty
-# opens no browser.
+# opens no browser. The browser opens fullscreen (F11 leaves it, for the
+# tabs and address bar) once DESK_URL answers, waiting up to 90 s for dserv.
 DESK_USER=stim
 DESK_WM=openbox
-DESK_BROWSER="chromium --no-first-run --password-store=basic"
+DESK_BROWSER="chromium --no-first-run --password-store=basic --start-fullscreen --hide-crash-restore-bubble"
 DESK_URL=http://localhost:2565/ess_control.html

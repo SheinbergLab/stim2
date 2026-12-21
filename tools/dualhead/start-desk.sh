@@ -10,7 +10,7 @@
 # Settings: /etc/default/stim2-dualhead.
 
 DESK_WM=openbox
-DESK_BROWSER="chromium --no-first-run --password-store=basic"
+DESK_BROWSER="chromium --no-first-run --password-store=basic --start-fullscreen --hide-crash-restore-bubble"
 DESK_URL=http://localhost:2565/ess_control.html
 [ -r /etc/default/stim2-dualhead ] && . /etc/default/stim2-dualhead
 
@@ -41,6 +41,15 @@ if [ -n "$DESK_WM" ]; then
     sleep 1
 fi
 if [ -n "$DESK_BROWSER" ] && [ -n "$DESK_URL" ]; then
+    # At boot dserv may not be serving yet, and a browser that gets there
+    # first shows "can't connect". Wait up to 90 s for the page, then open
+    # it regardless.
+    if command -v curl >/dev/null; then
+        for _ in $(seq 45); do
+            curl -sf -o /dev/null --max-time 2 "$DESK_URL" && break
+            sleep 2
+        done
+    fi
     # shellcheck disable=SC2086  # DESK_BROWSER is a command and its flags
     $DESK_BROWSER "$DESK_URL" >/dev/null 2>&1 &
 fi
