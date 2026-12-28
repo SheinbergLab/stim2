@@ -117,6 +117,10 @@
  *     motionpatch_refreshPositions    -- resample all dot positions
  *     motionpatch_dotSeed ?seed?      -- get, or set and restart from, the
  *                                        patch's dot random seed
+ *     motionpatch_dotVersion          -- version of the seeded sequence;
+ *                                        store it with the seed
+ *     motionpatch_tickUs              -- the frame's time, us, as the dots
+ *                                        step by it (time ramps by this)
  *
  *   Appearance:
  *     motionpatch_color r g b a       -- uColor1 (primary)
@@ -266,9 +270,10 @@ typedef struct {
   float direction;
   int   samplermaskmode;
   float lifetime_s;		/* mean respawn period in SECONDS */
-  double last_stim_time_ms;	/* StimTime at last update, for dt-based
-				 * frame-rate-independent integration. -1
-				 * sentinel = first frame (use nominal dt). */
+  double last_stim_time_ms;	/* StimTime at last update, to notice the
+				 * clock being reset. -1 sentinel = first
+				 * frame (use nominal dt). */
+  long long last_tick_us;	/* tick clock at last update, for dt */
   uint32_t dot_seed;		/* seed this patch's dots started from */
   uint64_t rng_state;		/* per-patch generator (see mp_rand)   */
   int dots_uploaded;		/* 0 until the dots are in the VBOs    */
@@ -361,6 +366,11 @@ typedef struct {
 static int MotionpatchID = -1;	/* unique object id */
 SHADER_PROG *MotionpatchShaderProg = NULL;
 static GLuint MotionpatchDefaultTex = 0; /* 1x1 white, bound when no user tex */
+
+/* Version of the dots' random sequence: the same seed, commands and frame
+ * times give the same dots only under the same number. Bump it with any
+ * change to what is drawn from mp_rand, in what order, or to dt. */
+#define DOT_VERSION 1
 
 static float mp_rand(MOTIONPATCH *s);
 static float mp_randn(MOTIONPATCH *s);
@@ -619,6 +629,21 @@ static void uploadDots(MOTIONPATCH *s)
   s->dots_uploaded = 1;
 }
 
+/* The frame's instant on the tick clock, whole microseconds: exactly the
+ * eval_us of the frame's stim/frame record. Live, that takes stim2's own
+ * expression on stim2's own number: a clock of 24 ticks/us puts one frame
+ * in 24 right on a whole microsecond, where 1000*getStimTicksF() can fall
+ * on the other side. Stepped (a replay, given eval_us / 1000 ms), the time
+ * is a whole microsecond but for rounding, so take the nearest. */
+extern double stimClockSeconds(void);	/* stim2.cpp (postpass.h) */
+extern int stimStepMode(void);		/* stim2.cpp */
+
+static long long stimTickUs(void)
+{
+  double us = 1e6 * stimClockSeconds();
+  return stimStepMode() ? llround(us) : (long long) us;
+}
+
 void motionpatchUpdate(GR_OBJ *g)
 {
   MOTIONPATCH *s = (MOTIONPATCH *) GR_CLIENTDATA(g);
@@ -635,21 +660,30 @@ void motionpatchUpdate(GR_OBJ *g)
    * reset frame. Abnormally large gaps (>0.5 s, e.g. paused stim)
    * likewise fall back to nominal.
    *
+   * dt itself is taken on the free-running tick clock in WHOLE
+   * MICROSECONDS (stimTickUs), which is what stim/frame records as a
+   * frame's eval_us. A replay stepped at the recorded times then gets
+   * the very same dt every frame, so with the same dot seed the same
+   * dots respawn; with a dt off by a fraction of a microsecond, one dot
+   * in some 10^5 would not, and the random sequence would part there.
+   *
    * Use getStimTimeF() (float ms) NOT getStimTime() (int ms): integer-ms
    * truncation quantizes the per-frame dt (e.g. 8/9 ms at 120 Hz instead of the
    * true 8.33), which judders the dot integration. The float clock resets to 0
    * at glist boundaries just like StimTime, so the sentinel below still catches
    * resets. */
   double now_ms = getStimTimeF();
+  long long tick_us = stimTickUs();
   float dt, nominal = (float) (getFrameDuration() / 1000.0);
   if (!(nominal > 0.0f && nominal < 0.5f)) nominal = 1.0f / 60.0f;
   if (s->last_stim_time_ms < 0.0 || now_ms < s->last_stim_time_ms) {
     dt = nominal;
   } else {
-    dt = (float) ((now_ms - s->last_stim_time_ms) / 1000.0);
+    dt = (float) ((tick_us - s->last_tick_us) * 1e-6);
     if (dt <= 0.0f || dt > 0.5f) dt = nominal;
   }
   s->last_stim_time_ms = now_ms;
+  s->last_tick_us = tick_us;
 
   if (s->noise_update_z)
     s->noise_z = (float) (now_ms / 1000.0 * s->noise_update_rate);
@@ -1817,6 +1851,24 @@ static int motionpatchDotSeedCmd(ClientData clientData, Tcl_Interp *interp,
   return TCL_OK;
 }
 
+/* motionpatch_dotVersion  -- DOT_VERSION, to store beside a seed */
+static int motionpatchDotVersionCmd(ClientData clientData, Tcl_Interp *interp,
+				    int argc, char *argv[])
+{
+  Tcl_SetObjResult(interp, Tcl_NewIntObj(DOT_VERSION));
+  return TCL_OK;
+}
+
+/* motionpatch_tickUs  -- the frame's instant as the dots are stepped by it.
+ * A script that changes a patch over time (a coherence ramp) must time the
+ * change by this for a replay to make it identically. */
+static int motionpatchTickUsCmd(ClientData clientData, Tcl_Interp *interp,
+				int argc, char *argv[])
+{
+  Tcl_SetObjResult(interp, Tcl_NewWideIntObj((Tcl_WideInt) stimTickUs()));
+  return TCL_OK;
+}
+
 static int motionpatchMaskSoftnessCmd(ClientData clientData, Tcl_Interp *interp,
                                       int argc, char *argv[])
 {
@@ -2005,7 +2057,7 @@ static int motionpatchMaskScaleCmd(ClientData clientData, Tcl_Interp *interp,
  *       length num_dots):
  *         dot_x, dot_y, dot_theta, dot_coherent
  *       Group-level scalar columns:
- *         num_dots, dot_seed
+ *         num_dots, dot_seed, dot_version
  *   motionpatch_logClear <patch>
  *       free buffers, reset state. Equivalent to logEnd + dispose.
  */
@@ -2282,12 +2334,14 @@ static int motionpatchLogExportCmd(ClientData clientData, Tcl_Interp *interp,
 
   /* Group-level scalars as 1-element columns. lifetime_s is captured
    * per-frame above (the driver may modulate it), so only num_dots
-   * and the dot seed need a scalar entry here. */
+   * and the dot seed and version need a scalar entry here. */
   {
     int nd = N;
     int seed = (int) s->dot_seed;
     dfuAddDynGroupExistingList(dg, "num_dots", makeDLFromInts(1, &nd));
+    int version = DOT_VERSION;
     dfuAddDynGroupExistingList(dg, "dot_seed", makeDLFromInts(1, &seed));
+    dfuAddDynGroupExistingList(dg, "dot_version", makeDLFromInts(1, &version));
   }
 
   return tclPutGroup(interp, dg);
@@ -2540,6 +2594,12 @@ int Motionpatch_Init(Tcl_Interp *interp)
 		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
   Tcl_CreateCommand(interp, "motionpatch_dotSeed",
 		    (Tcl_CmdProc *) motionpatchDotSeedCmd,
+		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
+  Tcl_CreateCommand(interp, "motionpatch_dotVersion",
+		    (Tcl_CmdProc *) motionpatchDotVersionCmd,
+		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
+  Tcl_CreateCommand(interp, "motionpatch_tickUs",
+		    (Tcl_CmdProc *) motionpatchTickUsCmd,
 		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
   Tcl_CreateCommand(interp, "motionpatch_masksoftness",
 		    (Tcl_CmdProc *) motionpatchMaskSoftnessCmd,

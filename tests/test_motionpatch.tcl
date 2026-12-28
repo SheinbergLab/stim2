@@ -7,7 +7,8 @@
 # that first shows a patch already has its dots spread out; speed is in the
 # parent's units whichever of patch and metagroup is scaled; the first step
 # is one frame of this display; the mean lifetime; resampleCoherence keeps
-# the exact count and changes the set; dotSeed repeats a pattern; a mask
+# the exact count and changes the set; dotSeed repeats a pattern, tickUs is
+# the frame's whole microsecond; a mask
 # mode with no texture ignores other objects' textures; the colours of
 # samplermaskmode 3; a rotated strip mask; noise direction leaves the
 # patch's own direction alone; patches can be deleted.
@@ -143,12 +144,22 @@ if {[info commands motionpatch_dotSeed] eq ""} { ck "motionpatch_dotSeed exists"
         motionpatch_logExport $o lg
         set ::seed [motionpatch_dotSeed $o]
         ck "the log carries the seed" [expr {[col lg dot_seed] == $::seed}]
+        ck "the log carries the version" [expr {[col lg dot_version] == [motionpatch_dotVersion]}]
         list [lmap f {0 7 14} { col lg dot_x:$f }] [col lg dot_theta:14] [col lg dot_coherent:14]
     }
     set a [run]; set s $::seed; set b [run]
     ck "new patches get different dots" [expr {$a ne $b && $s != $::seed}]
     ck "the seed read back repeats the pattern, respawns included" [expr {[run $s] eq $a}]
     ck "a bad seed is refused" [expr {[catch {motionpatch_dotSeed $o -1}] && [catch {motionpatch_dotSeed $o x}]}]
+    # tickUs is the stepped clock in whole us, whichever way it rounds
+    set t0 [expr {wide([dict get [stepMode] clock]) * 1000 + 1000}]; set off 0
+    for {set i 0} {$i < 3000} {incr i} {
+        set us [expr {$t0 + $i * 1237}]
+        stepClock [expr {$us / 1000.0}]
+        if {[motionpatch_tickUs] != $us} { incr off }
+    }
+    set ::t [expr {$us / 1000.0}]
+    ck "tickUs is the stepped time in whole us" [expr {$off == 0}]
 }
 
 # --- textures ----------------------------------------------------------------

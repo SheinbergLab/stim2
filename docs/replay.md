@@ -152,11 +152,16 @@ in degrees) alongside the raw samples would remove the guesswork.
 - **Reproduced:** what the script drew in response to what, in order and
   at the recorded pace. The commands, the trial table, the cursor path
   (and any other bound stream), the script's own frame logic.
-- **Not reproduced: random draws.** motionpatch places its dots with the
-  process-wide, unseeded `rand()`, so a replay shows the same stimulus
-  parameters with a different sample of dots. Matching the rig dot for dot
-  needs a per-object seeded generator in the stimdll with the seed logged;
-  with `-render` the frame count already matches the rig's.
+- **Random dots: only when seeded.** A motionpatch whose script set
+  `motionpatch_dotSeed` from the trial table comes back dot for dot when the
+  replay is stepped by `stim/frame` (its `eval_us`), given the same
+  `motionpatch_dotVersion`, the same refresh rate (a patch's first step is
+  one nominal frame) and every frame record of the trial. Anything that
+  changes the patch over time must be timed by `motionpatch_tickUs`, not
+  `StimTimeF`. ESS's `joystick/scripts/test_motiondir_replay.tcl` checks this
+  for motiondir. Without a seed, or paced by time, a replay shows the same
+  stimulus parameters with a different sample of dots, and so does any other
+  script that draws from an unseeded generator.
 - **The display is this machine's.** The degree mapping is the rig's (step
   4), but the refresh rate and pixel size are stim2's own. Paced by time,
   a frame on the rig is not a frame here; with `-render` it is, one for
