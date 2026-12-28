@@ -9,9 +9,10 @@
  *
  * A motionpatch is a fixed-count cloud of dots living in patch-local
  * coordinates [-0.5, 0.5] x [-0.5, 0.5]. Per frame, each dot is
- * advanced along its direction at the current speed; when its
- * lifetime expires (or it leaves the patch), it respawns at a random
- * position with a freshly sampled direction. A configurable fraction
+ * advanced along its direction at the current speed. Dots respawn at
+ * random times (mean interval `lifetime`) at a random position with a
+ * freshly sampled direction; a dot that leaves the patch wraps to the
+ * opposite edge and keeps its direction. A configurable fraction
  * (`coherence`) of dots stream along a shared global direction; the
  * rest get random directions, producing a flicker noise field.
  *
@@ -113,11 +114,11 @@
  *     motionpatch_pointsize px        -- GL point size
  *
  *   Motion:
- *     motionpatch_speed s             -- patch-units / frame
+ *     motionpatch_speed s             -- patch-units / second
  *     motionpatch_direction rad       -- coherent direction
  *     motionpatch_directionjitter rad -- per-dot direction noise
  *     motionpatch_coherence frac      -- 0..1
- *     motionpatch_lifetime frames     -- respawn period
+ *     motionpatch_lifetime sec        -- mean respawn interval (<=0: never)
  *
  *   Direction-by-noise (open-simplex flow field):
  *     motionpatch_useNoiseDirection use period [rate]
@@ -251,7 +252,7 @@ typedef struct {
   float speed;			/* patch-local-units PER SECOND */
   float direction;
   int   samplermaskmode;
-  float lifetime_s;		/* dot respawn period in SECONDS */
+  float lifetime_s;		/* mean respawn period in SECONDS */
   double last_stim_time_ms;	/* StimTime at last update, for dt-based
 				 * frame-rate-independent integration. -1
 				 * sentinel = first frame (use nominal dt). */
