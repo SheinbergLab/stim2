@@ -20,15 +20,19 @@
  *
  *   tex0 ("primary mask"):
  *     Sampled at a transformed dot texcoord:
- *         tc = (texcoord - 0.5 - maskOffset) / maskScale
- *         rotated by maskRotation about (0.5, 0.5)
+ *         tc = R(maskRotation) * (texcoord - 0.5 - maskOffset)
+ *              / maskScale + 0.5
+ *     so the shape is scaled along its own axes, then rotated about its
+ *     center. Positive maskRotation turns the shape CLOCKWISE on
+ *     screen (opposite in sense to `motionpatch_direction`).
  *     `samplermaskmode` selects how its alpha gates dot rendering:
  *         0 (SMASK_NONE)            : ignore tex0; uColor1 only.
  *         1 (SMASK_ALPHA)           : alpha *= texAlpha (visible
  *                                     INSIDE the mask shape).
  *         2 (SMASK_ONE_MINUS_ALPHA) : alpha *= 1 - texAlpha (visible
  *                                     OUTSIDE the mask shape).
- *         3 (SMASK_TWO_COLOR)       : uColor1 INSIDE, uColor2 OUTSIDE.
+ *         3 (SMASK_TWO_COLOR)       : uColor1 OUTSIDE, uColor2 INSIDE
+ *                                     (hard edge at texAlpha 0.5).
  *     `masksoftness` smoothsteps the alpha edge for anti-aliasing.
  *
  *   tex1 ("world map", multi-layer):
@@ -67,15 +71,19 @@
  *     A metagroup typically scales the patch so 1.0 patch-unit
  *     spans a fixed dva (degrees visual angle) extent on screen.
  *
- *   * `motionpatch_speed`:  patch-local-units PER SECOND. The C-side
- *     integration loop multiplies by real `dt` from StimTimeF (float ms),
+ *   * `motionpatch_speed`:  PER SECOND, in the units of the patch's
+ *     PARENT (patch-local units if the patch itself is unscaled). The
+ *     C-side integration multiplies by real `dt` from StimTimeF (float ms),
  *     so dot velocity is frame-rate-independent (60 Hz, 120 Hz,
  *     variable-rate displays all produce the same screen-coord
- *     motion). To convert from a desired physical speed in dva/sec:
- *         speed = v_dva_per_sec / patch_size_dva
- *     (no refresh-rate term -- the conversion just maps from dva
- *     to patch-local units, since dot positions span [-0.5, 0.5]
- *     while the metagroup scales by patch_size_dva.)
+ *     motion). The patch's OWN scaleObj factors are divided out, so
+ *     the conversion from a physical speed depends on what is scaled:
+ *         scaleObj on a parent metagroup (patch itself unscaled):
+ *             speed = v_dva_per_sec / patch_size_dva
+ *         scaleObj on the patch itself (no scaled parent):
+ *             speed = v_dva_per_sec
+ *     Dividing by the size in the second case makes the dots too slow
+ *     by that factor.
  *
  *   * `motionpatch_direction`: radians, 0 = +x, pi/2 = +y. Affects
  *     only `coherent` dots; incoherent dots get random directions.
@@ -107,6 +115,8 @@
  *   Lifecycle / construction:
  *     motionpatch n speed lifetime    -- construct; returns objid
  *     motionpatch_refreshPositions    -- resample all dot positions
+ *     motionpatch_dotSeed ?seed?      -- get, or set and restart from, the
+ *                                        patch's dot random seed
  *
  *   Appearance:
  *     motionpatch_color r g b a       -- uColor1 (primary)
@@ -114,15 +124,16 @@
  *     motionpatch_pointsize px        -- GL point size
  *
  *   Motion:
- *     motionpatch_speed s             -- patch-units / second
+ *     motionpatch_speed s             -- parent units / second (see above)
  *     motionpatch_direction rad       -- coherent direction
  *     motionpatch_directionjitter rad -- per-dot direction noise
  *     motionpatch_coherence frac      -- 0..1
+ *     motionpatch_resampleCoherence   -- new random coherent set, same count
  *     motionpatch_lifetime sec        -- mean respawn interval (<=0: never)
  *
  *   Direction-by-noise (open-simplex flow field):
  *     motionpatch_useNoiseDirection use period [rate]
- *     motionpatch_setSeed seed
+ *     motionpatch_setSeed ctx seed    -- noise field only (see dotSeed)
  *     motionpatch_setNoiseZ z
  *     motionpatch_noiseUpdateZ flag
  *
@@ -178,6 +189,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <time.h>
 #include <math.h>
 
@@ -249,13 +261,17 @@ typedef struct {
   float color1[4];
   float color2[4];
   float pointsize;
-  float speed;			/* patch-local-units PER SECOND */
+  float speed;			/* parent units PER SECOND (own scale
+				 * is divided out; see header) */
   float direction;
   int   samplermaskmode;
   float lifetime_s;		/* mean respawn period in SECONDS */
   double last_stim_time_ms;	/* StimTime at last update, for dt-based
 				 * frame-rate-independent integration. -1
 				 * sentinel = first frame (use nominal dt). */
+  uint32_t dot_seed;		/* seed this patch's dots started from */
+  uint64_t rng_state;		/* per-patch generator (see mp_rand)   */
+  int dots_uploaded;		/* 0 until the dots are in the VBOs    */
   VAO_INFO *vao_info;		/* to track vertex attributes */
   int64_t noise_seed[MAX_NOISE_CTX];	/* for noise generation       */
   struct osn_context *ctx[MAX_NOISE_CTX];   /* context for noise funcs    */
@@ -265,7 +281,7 @@ typedef struct {
   float noise_update_rate;	/* for the z variable         */
   int set_direction_by_noise;
 
-  GLuint       texid[NSAMPLERS]; /* To use as a mask for the dots */
+  int          texid[NSAMPLERS]; /* mask / world textures; <= 0: none */
   UNIFORM_INFO *tex0;		 /* primary mask sampler               */
   UNIFORM_INFO *tex1;		 /* world-map sampler (4 layers, RGBA) */
   /* Per-layer state for the world-map sampler. Each RGBA channel of
@@ -346,13 +362,18 @@ static int MotionpatchID = -1;	/* unique object id */
 SHADER_PROG *MotionpatchShaderProg = NULL;
 static GLuint MotionpatchDefaultTex = 0; /* 1x1 white, bound when no user tex */
 
-static float mp_randn(void);
+static float mp_rand(MOTIONPATCH *s);
+static float mp_randn(MOTIONPATCH *s);
+static void uploadDots(MOTIONPATCH *s);
 
 void motionpatchDraw(GR_OBJ *g) 
 {
   MOTIONPATCH *s = (MOTIONPATCH *) GR_CLIENTDATA(g);
   SHADER_PROG *sp = (SHADER_PROG *) s->program;
   float *v;
+
+  /* A redraw can show a new patch before its first update has run */
+  if (!s->dots_uploaded) uploadDots(s);
 
   /* Update uniform table */
   if (s->modelviewMat) {
@@ -423,7 +444,7 @@ void motionpatchDraw(GR_OBJ *g)
      driver's sampler-binding validation sees a valid texture. If no
      user sampler has been set, fall back to a 1x1 white default. */
   glActiveTexture(GL_TEXTURE0);
-  if (s->texid[0] >= 0 && s->tex0) {
+  if (s->texid[0] > 0 && s->tex0) {
     switch(s->tex0->type) {
     case GL_SAMPLER_2D:
       glBindTexture(GL_TEXTURE_2D, s->texid[0]);
@@ -439,7 +460,7 @@ void motionpatchDraw(GR_OBJ *g)
   /* Same for unit 1 (the world-map sampler). Falls back to the same
      1x1 white default so the shader always has a valid binding. */
   glActiveTexture(GL_TEXTURE1);
-  if (s->texid[1] >= 0 && s->tex1) {
+  if (s->texid[1] > 0 && s->tex1) {
     switch(s->tex1->type) {
     case GL_SAMPLER_2D:
       glBindTexture(GL_TEXTURE_2D, s->texid[1]);
@@ -475,6 +496,7 @@ static void delete_vao_info(VAO_INFO *vinfo)
     free(vinfo->texcoords);
   }
   glDeleteVertexArrays(1, &vinfo->vao);
+  free(vinfo);
 }
 
 
@@ -515,6 +537,8 @@ void motionpatchDelete(GR_OBJ *g)
   }
   freeLogBuffers(s);
   delete_vao_info(s->vao_info);
+  delete_uniform_table(&s->uniformTable);
+  delete_attrib_table(&s->attribTable);
   free((void *) s);
 }
 
@@ -535,133 +559,17 @@ int inHexagon(float in_x, float in_y)
   return 1;
 }
 
-void motionpatchUpdate(GR_OBJ *g) 
+/* Pack the dots that pass the geometric mask into the vertex buffers.
+ * Called at the end of every update, and by the first draw if that comes
+ * before any update (the redraw that first shows a patch does). */
+static void uploadDots(MOTIONPATCH *s)
 {
-  MOTIONPATCH *s = (MOTIONPATCH *) GR_CLIENTDATA(g);
   int i, npoints = 0, ntexcoords = 0;
-  float vx, vy;
   GLfloat *points = s->vao_info->points;
   GLfloat *texcoords = s->vao_info->texcoords;
-  float r2;
-  float value1, value2;
-  
-  
-  if (s->mask_type == MASK_CIRCLE)
-    r2 = s->mask_radius*s->mask_radius;
-
-  /* Compute dt (real seconds) since last update for frame-rate-
-   * independent integration. First frame falls back to ~16.67 ms
-   * (one nominal 60 Hz frame). StimTime can be reset between glist
-   * transitions (resetStimTime() at e.g. objgroup boundaries),
-   * making now_ms jump backward; treat that as a sentinel and
-   * re-anchor to a nominal frame so dots don't lurch on the post-
-   * reset frame. Abnormally large gaps (>0.5 s, e.g. paused stim)
-   * likewise fall back to nominal.
-   *
-   * Use getStimTimeF() (float ms) NOT getStimTime() (int ms): integer-ms
-   * truncation quantizes the per-frame dt (e.g. 8/9 ms at 120 Hz instead of the
-   * true 8.33), which judders the dot integration. The float clock resets to 0
-   * at glist boundaries just like StimTime, so the sentinel below still catches
-   * resets. */
-  double now_ms = getStimTimeF();
-  float dt;
-  if (s->last_stim_time_ms < 0.0 || now_ms < s->last_stim_time_ms) {
-    dt = 1.0f / 60.0f;
-  } else {
-    dt = (float) ((now_ms - s->last_stim_time_ms) / 1000.0);
-    if (dt <= 0.0f || dt > 0.5f) dt = 1.0f / 60.0f;
-  }
-  s->last_stim_time_ms = now_ms;
-
-  if (s->noise_update_z)
-    s->noise_z = (float) (now_ms / 1000.0 * s->noise_update_rate);
-
-  /* Poisson respawn: each dot independently has probability
-   * (dt / lifetime_s) of respawning this frame. Mean turnover rate
-   * is 1/lifetime_s regardless of dt, dot ages are exponentially
-   * distributed, and there is no deterministic respawn comb to
-   * alias against the framerate or to be collapsed into a cohort
-   * by a one-off timing glitch. lifetime_s <= 0 disables respawn.
-   * The probability is hoisted out of the loop and clamped to 1.0
-   * so very large dt (e.g. post-pause) doesn't try to respawn each
-   * dot more than once per frame. */
-  float p_respawn = (s->lifetime_s > 0.0f) ? (dt / s->lifetime_s) : 0.0f;
-  if (p_respawn > 1.0f) p_respawn = 1.0f;
+  float r2 = s->mask_radius*s->mask_radius;
 
   for (i = 0; i < s->num_dots; i++) {
-    if (p_respawn > 0.0f &&
-	((float) rand() / (float) RAND_MAX) < p_respawn) {
-      /* RESPAWN: pick a new position, sample a new per-dot angle.
-       * Coherent dots store a small jitter offset; incoherent dots
-       * store an absolute random angle. (vx,vy) is computed in the
-       * integration branch from theta + s->direction + s->speed,
-       * so direction/speed changes propagate without an O(N) pass. */
-      s->dots[i].pos[0] = ((float) rand()/RAND_MAX) - 0.5f;
-      s->dots[i].pos[1] = ((float) rand()/RAND_MAX) - 0.5f;
-
-      if (s->set_direction_by_noise) {
-	value1 = open_simplex_noise3(s->ctx[0],
-				     s->dots[i].pos[0] * s->noise_period,
-				     s->dots[i].pos[1] * s->noise_period,
-				     s->noise_z);
-	value2 = open_simplex_noise3(s->ctx[1],
-				     s->dots[i].pos[0] * s->noise_period,
-				     s->dots[i].pos[1] * s->noise_period,
-				     s->noise_z);
-	s->direction = atan2(value2, value1);
-      }
-
-      if (s->dots[i].coherent) {
-	s->dots[i].theta =
-	  (s->direction_jitter > 0.0f) ? mp_randn() * s->direction_jitter : 0.0f;
-      }
-      else {
-	s->dots[i].theta = ((float) rand()/RAND_MAX) * 2.0f * (float) PI;
-      }
-    }
-    else {
-      /* ALIVE: optionally update global direction from the noise field;
-       * for incoherent dots in noise mode, resample theta so each frame
-       * picks a fresh random angle. Then compute (vx,vy) on the fly
-       * from theta + global state and integrate. */
-      if (s->set_direction_by_noise) {
-	value1 = open_simplex_noise3(s->ctx[0],
-				     s->dots[i].pos[0] * s->noise_period,
-				     s->dots[i].pos[1] * s->noise_period,
-				     s->noise_z);
-	value2 = open_simplex_noise3(s->ctx[1],
-				     s->dots[i].pos[0] * s->noise_period,
-				     s->dots[i].pos[1] * s->noise_period,
-				     s->noise_z);
-	s->direction = atan2(value2, value1);
-	if (!s->dots[i].coherent) {
-	  s->dots[i].theta = ((float) rand()/RAND_MAX) * 2.0f * (float) PI;
-	}
-      }
-
-      {
-	float angle = s->dots[i].coherent
-	  ? (s->direction + s->dots[i].theta)
-	  : s->dots[i].theta;
-	/* s->speed is in patch-local-units PER SECOND. Multiply by
-	   real-time dt to get the per-frame increment, independent
-	   of actual display refresh rate. GR_SX/GR_SY handle any
-	   non-unity metagroup scaling. */
-	vx = cosf(angle) * s->speed * dt / GR_SX(g);
-	vy = sinf(angle) * s->speed * dt / GR_SY(g);
-      }
-      s->dots[i].pos[0] += vx;
-      s->dots[i].pos[1] += vy;
-      /* Toroidal wrap: keep dots inside [-0.5, 0.5] so the patch
-         remains bounded. Without this, off-patch dots are still
-         drawn at their drifted position, producing a visible halo
-         of dots outside the patch — most obvious at low coherence
-         when dots scatter in every direction. */
-      if (s->dots[i].pos[0] < -0.5f) s->dots[i].pos[0] += 1.0f;
-      else if (s->dots[i].pos[0] >  0.5f) s->dots[i].pos[0] -= 1.0f;
-      if (s->dots[i].pos[1] < -0.5f) s->dots[i].pos[1] += 1.0f;
-      else if (s->dots[i].pos[1] >  0.5f) s->dots[i].pos[1] -= 1.0f;
-    }
     if (s->mask_type == MASK_NONE) {
       *points++ = s->dots[i].pos[0];
       *points++ = s->dots[i].pos[1];
@@ -691,7 +599,7 @@ void motionpatchUpdate(GR_OBJ *g)
 	*points++ = s->dots[i].pos[1];
 	*points++ = s->dots[i].pos[2];
 	npoints+=3;
-	
+
 	*texcoords++ = s->dots[i].pos[0] + 0.5;
 	*texcoords++ = s->dots[i].pos[1] + 0.5;
 	ntexcoords+=2;
@@ -707,6 +615,123 @@ void motionpatchUpdate(GR_OBJ *g)
   glBindBuffer(GL_ARRAY_BUFFER, s->vao_info->texcoords_vbo);
   glBufferData(GL_ARRAY_BUFFER, ntexcoords*sizeof(GLfloat),
 	       s->vao_info->texcoords, GL_STATIC_DRAW);
+
+  s->dots_uploaded = 1;
+}
+
+void motionpatchUpdate(GR_OBJ *g)
+{
+  MOTIONPATCH *s = (MOTIONPATCH *) GR_CLIENTDATA(g);
+  int i;
+  float vx, vy;
+  float value1, value2;
+
+  /* Compute dt (real seconds) since last update for frame-rate-
+   * independent integration. First frame falls back to one nominal
+   * frame of this display (60 Hz if unknown). StimTime can be reset
+   * between glist transitions (resetStimTime() at e.g. objgroup boundaries),
+   * making now_ms jump backward; treat that as a sentinel and
+   * re-anchor to a nominal frame so dots don't lurch on the post-
+   * reset frame. Abnormally large gaps (>0.5 s, e.g. paused stim)
+   * likewise fall back to nominal.
+   *
+   * Use getStimTimeF() (float ms) NOT getStimTime() (int ms): integer-ms
+   * truncation quantizes the per-frame dt (e.g. 8/9 ms at 120 Hz instead of the
+   * true 8.33), which judders the dot integration. The float clock resets to 0
+   * at glist boundaries just like StimTime, so the sentinel below still catches
+   * resets. */
+  double now_ms = getStimTimeF();
+  float dt, nominal = (float) (getFrameDuration() / 1000.0);
+  if (!(nominal > 0.0f && nominal < 0.5f)) nominal = 1.0f / 60.0f;
+  if (s->last_stim_time_ms < 0.0 || now_ms < s->last_stim_time_ms) {
+    dt = nominal;
+  } else {
+    dt = (float) ((now_ms - s->last_stim_time_ms) / 1000.0);
+    if (dt <= 0.0f || dt > 0.5f) dt = nominal;
+  }
+  s->last_stim_time_ms = now_ms;
+
+  if (s->noise_update_z)
+    s->noise_z = (float) (now_ms / 1000.0 * s->noise_update_rate);
+
+  /* Poisson respawn: each dot independently has probability
+   * (dt / lifetime_s) of respawning this frame. Mean turnover rate
+   * is 1/lifetime_s regardless of dt, dot ages are exponentially
+   * distributed, and there is no deterministic respawn comb to
+   * alias against the framerate or to be collapsed into a cohort
+   * by a one-off timing glitch. lifetime_s <= 0 disables respawn.
+   * The probability is hoisted out of the loop and clamped to 1.0
+   * so very large dt (e.g. post-pause) doesn't try to respawn each
+   * dot more than once per frame. */
+  float p_respawn = (s->lifetime_s > 0.0f) ? (dt / s->lifetime_s) : 0.0f;
+  if (p_respawn > 1.0f) p_respawn = 1.0f;
+
+  for (i = 0; i < s->num_dots; i++) {
+    if (p_respawn > 0.0f && mp_rand(s) < p_respawn) {
+      /* RESPAWN: pick a new position, sample a new per-dot angle.
+       * Coherent dots store a small jitter offset; incoherent dots
+       * store an absolute random angle. (vx,vy) is computed in the
+       * integration branch from theta + s->direction + s->speed,
+       * so direction/speed changes propagate without an O(N) pass. */
+      s->dots[i].pos[0] = mp_rand(s) - 0.5f;
+      s->dots[i].pos[1] = mp_rand(s) - 0.5f;
+
+      if (s->dots[i].coherent) {
+	s->dots[i].theta =
+	  (s->direction_jitter > 0.0f) ? mp_randn(s) * s->direction_jitter : 0.0f;
+      }
+      else {
+	s->dots[i].theta = mp_rand(s) * 2.0f * (float) PI;
+      }
+    }
+    else {
+      /* ALIVE: optionally take this dot's direction from the noise field
+       * (s->direction is left alone, for when noise is turned off);
+       * for incoherent dots in noise mode, resample theta so each frame
+       * picks a fresh random angle. Then compute (vx,vy) on the fly
+       * from theta + global state and integrate. */
+      float direction = s->direction;
+      if (s->set_direction_by_noise) {
+	value1 = open_simplex_noise3(s->ctx[0],
+				     s->dots[i].pos[0] * s->noise_period,
+				     s->dots[i].pos[1] * s->noise_period,
+				     s->noise_z);
+	value2 = open_simplex_noise3(s->ctx[1],
+				     s->dots[i].pos[0] * s->noise_period,
+				     s->dots[i].pos[1] * s->noise_period,
+				     s->noise_z);
+	direction = atan2(value2, value1);
+	if (!s->dots[i].coherent) {
+	  s->dots[i].theta = mp_rand(s) * 2.0f * (float) PI;
+	}
+      }
+
+      {
+	float angle = s->dots[i].coherent
+	  ? (direction + s->dots[i].theta)
+	  : s->dots[i].theta;
+	/* s->speed is PER SECOND; real-time dt makes the increment
+	   independent of refresh rate. GR_SX/GR_SY are the patch's OWN
+	   scale (not a parent metagroup's), divided out so speed is in
+	   parent units and direction holds under unequal x/y scales. */
+	vx = cosf(angle) * s->speed * dt / GR_SX(g);
+	vy = sinf(angle) * s->speed * dt / GR_SY(g);
+      }
+      s->dots[i].pos[0] += vx;
+      s->dots[i].pos[1] += vy;
+      /* Toroidal wrap: keep dots inside [-0.5, 0.5] so the patch
+         remains bounded. Without this, off-patch dots are still
+         drawn at their drifted position, producing a visible halo
+         of dots outside the patch — most obvious at low coherence
+         when dots scatter in every direction. */
+      if (s->dots[i].pos[0] < -0.5f) s->dots[i].pos[0] += 1.0f;
+      else if (s->dots[i].pos[0] >  0.5f) s->dots[i].pos[0] -= 1.0f;
+      if (s->dots[i].pos[1] < -0.5f) s->dots[i].pos[1] += 1.0f;
+      else if (s->dots[i].pos[1] >  0.5f) s->dots[i].pos[1] -= 1.0f;
+    }
+  }
+
+  uploadDots(s);
 
   /* Per-frame logging capture. Strictly passive: we only READ the
    * dot state that was just computed by the loop above, so toggling
@@ -754,21 +779,33 @@ static int setPositions(MOTIONPATCH *s)
 {
   int i;
   for (i = 0; i < s->num_dots; i++) {
-    s->dots[i].pos[0] = ((float) rand()/RAND_MAX)-0.5;
-    s->dots[i].pos[1] = ((float) rand()/RAND_MAX)-0.5;
+    s->dots[i].pos[0] = mp_rand(s)-0.5;
+    s->dots[i].pos[1] = mp_rand(s)-0.5;
     s->dots[i].pos[2] = 0;
   }
   return TCL_OK;
 }
 
+/* Uniform in [0, 1), from a generator of the patch's own (splitmix64), so
+ * the dots depend only on the patch's seed and what is done to the patch,
+ * not on other patches or modules. */
+static float mp_rand(MOTIONPATCH *s)
+{
+  uint64_t z = (s->rng_state += UINT64_C(0x9E3779B97F4A7C15));
+  z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+  z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+  z ^= z >> 31;
+  return (float) (z >> 40) * (1.0f / 16777216.0f);
+}
+
 /* Box-Muller standard normal */
-static float mp_randn(void)
+static float mp_randn(MOTIONPATCH *s)
 {
   float u1, u2;
   do {
-    u1 = (float) rand() / (float) RAND_MAX;
+    u1 = mp_rand(s);
   } while (u1 < 1e-9f);
-  u2 = (float) rand() / (float) RAND_MAX;
+  u2 = mp_rand(s);
   return sqrtf(-2.0f * logf(u1)) * cosf(2.0f * (float) PI * u2);
 }
 
@@ -818,13 +855,13 @@ static int setCoherences(MOTIONPATCH *s, float coherence)
      * Walk from a random start so we don't always pick the same
      * indices when ratios change in small steps. */
     int need = target - curr;
-    int start = (N > 0) ? (rand() % N) : 0;
+    int start = (N > 0) ? (int) (mp_rand(s) * N) : 0;
     for (int k = 0; k < N && need > 0; k++) {
       int i = (start + k) % N;
       if (!s->dots[i].coherent) {
 	s->dots[i].coherent = 1;
 	s->dots[i].theta =
-	  (s->direction_jitter > 0.0f) ? mp_randn() * s->direction_jitter : 0.0f;
+	  (s->direction_jitter > 0.0f) ? mp_randn(s) * s->direction_jitter : 0.0f;
 	need--;
       }
     }
@@ -832,12 +869,12 @@ static int setCoherences(MOTIONPATCH *s, float coherence)
   else if (target < curr) {
     /* Need to flip (curr - target) coherent dots to incoherent. */
     int need = curr - target;
-    int start = (N > 0) ? (rand() % N) : 0;
+    int start = (N > 0) ? (int) (mp_rand(s) * N) : 0;
     for (int k = 0; k < N && need > 0; k++) {
       int i = (start + k) % N;
       if (s->dots[i].coherent) {
 	s->dots[i].coherent = 0;
-	s->dots[i].theta = ((float) rand()/RAND_MAX) * 2.0f * (float) PI;
+	s->dots[i].theta = mp_rand(s) * 2.0f * (float) PI;
 	need--;
       }
     }
@@ -847,25 +884,48 @@ static int setCoherences(MOTIONPATCH *s, float coherence)
   return TCL_OK;
 }
 
-/* Force a fresh random shuffle of coherent/incoherent membership.
- * Useful at trial onset when you want a new random sample, even if
- * the coherence ratio is unchanged. Differs from setCoherences only
- * in that it always touches every dot. */
+/* Force a fresh random choice of which dots are coherent, and a fresh
+ * theta for every dot. Useful at trial onset when you want a new random
+ * sample, even if the coherence ratio is unchanged. The NUMBER of coherent
+ * dots is exactly the one setCoherences would give (selection sampling:
+ * every subset of that size is equally likely). */
 static int resampleCoherences(MOTIONPATCH *s)
 {
   int N = s->num_dots;
-  float coherence = s->coherence;
+  int need = (int) (s->coherence * N + 0.5f);
+  if (need > N) need = N;
   for (int i = 0; i < N; i++) {
-    s->dots[i].coherent = (((float) rand()/RAND_MAX) < coherence);
+    s->dots[i].coherent = ((double) mp_rand(s) * (N - i) < need);
     if (s->dots[i].coherent) {
+      need--;
       s->dots[i].theta =
-	(s->direction_jitter > 0.0f) ? mp_randn() * s->direction_jitter : 0.0f;
+	(s->direction_jitter > 0.0f) ? mp_randn(s) * s->direction_jitter : 0.0f;
     }
     else {
-      s->dots[i].theta = ((float) rand()/RAND_MAX) * 2.0f * (float) PI;
+      s->dots[i].theta = mp_rand(s) * 2.0f * (float) PI;
     }
   }
   return TCL_OK;
+}
+
+/* Restart the patch's random sequence from a seed: new positions, coherent
+ * set and thetas now, and the same respawns later given the same commands
+ * and frame times. */
+static void seedDots(MOTIONPATCH *s, uint32_t seed)
+{
+  s->dot_seed = seed;
+  s->rng_state = seed;
+  setPositions(s);
+  resampleCoherences(s);
+}
+
+/* A seed for a new patch: differs between patches and between runs, and
+ * stays positive as a 32-bit int (Tcl, dg columns). */
+static uint32_t newDotSeed(void)
+{
+  static uint32_t base = 0, count = 0;
+  if (!count) base = (uint32_t) time(NULL);
+  return (base + 2654435761u * count++) & 0x7fffffffu;
 }
 
 int motionpatchCreate(OBJ_LIST *objlist, SHADER_PROG *sp,
@@ -909,9 +969,8 @@ int motionpatchCreate(OBJ_LIST *objlist, SHADER_PROG *sp,
   s->lifetime_s = lifetime_s;
   s->coherence = 1.0;
   s->last_stim_time_ms = -1.0;	/* sentinel: first update sees no prior frame */
-  setPositions(s);
   setLifetimes(s, lifetime_s);
-  setCoherences(s, s->coherence);  /* also seeds each dot's theta */
+  seedDots(s, newDotSeed());	/* positions, coherent flags, thetas */
 
   s->mask_type = MASK_NONE;
   s->mask_radius = 0.5;
@@ -956,7 +1015,7 @@ int motionpatchCreate(OBJ_LIST *objlist, SHADER_PROG *sp,
     
     glGenBuffers(1, &s->vao_info->texcoords_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, s->vao_info->texcoords_vbo);
-    glBufferData(GL_ARRAY_BUFFER, s->vao_info->ntexcoords*sizeof(GLfloat),
+    glBufferData(GL_ARRAY_BUFFER, s->vao_info->ntexcoords*2*sizeof(GLfloat),
 		 s->vao_info->texcoords, GL_STATIC_DRAW);
 
     glVertexAttribPointer(ainfo->location, 2, GL_FLOAT, GL_FALSE, 0, NULL);
@@ -1084,7 +1143,7 @@ static int motionpatchSetSamplerCmd(ClientData clientData, Tcl_Interp *interp,
   OBJ_LIST *olist = (OBJ_LIST *) clientData;
   MOTIONPATCH *g;
   int id;
-  int texid;
+  int texid = -1;		/* omitted: back to no texture */
   int sampler = 0;
   
   if (argc < 2) {
@@ -1726,6 +1785,38 @@ static int motionpatchRefreshPositionsCmd(ClientData clientData, Tcl_Interp *int
   return TCL_OK;
 }
 
+/* motionpatch_dotSeed mp ?seed?  -- returns the seed the dots started from;
+ * given one, restarts the dots from it (positions, coherent set, thetas).
+ * A new patch has a seed of its own already, so a pattern is repeated by
+ * reading it and setting it on a like patch straight after creation. */
+static int motionpatchDotSeedCmd(ClientData clientData, Tcl_Interp *interp,
+				 int argc, char *argv[])
+{
+  OBJ_LIST *olist = (OBJ_LIST *) clientData;
+  MOTIONPATCH *s;
+  int id, seed;
+
+  if (argc < 2) {
+    Tcl_AppendResult(interp, "usage: ", argv[0], " motionpatch ?seed?", NULL);
+    return TCL_ERROR;
+  }
+  if ((id = resolveObjId(interp, OL_NAMEINFO(olist), argv[1],
+			 MotionpatchID, "motionpatch")) < 0)
+    return TCL_ERROR;
+  s = GR_CLIENTDATA(OL_OBJ(olist,id));
+
+  if (argc > 2) {
+    if (Tcl_GetInt(interp, argv[2], &seed) != TCL_OK) return TCL_ERROR;
+    if (seed < 0) {
+      Tcl_AppendResult(interp, argv[0], ": seed must be >= 0", NULL);
+      return TCL_ERROR;
+    }
+    seedDots(s, (uint32_t) seed);
+  }
+  Tcl_SetObjResult(interp, Tcl_NewIntObj((int) s->dot_seed));
+  return TCL_OK;
+}
+
 static int motionpatchMaskSoftnessCmd(ClientData clientData, Tcl_Interp *interp,
                                       int argc, char *argv[])
 {
@@ -1779,7 +1870,7 @@ static int motionpatchDirectionJitterCmd(ClientData clientData, Tcl_Interp *inte
      their existing random absolute angle. */
   for (i = 0; i < s->num_dots; i++) {
     if (s->dots[i].coherent) {
-      s->dots[i].theta = (sigma > 0.0) ? mp_randn() * (float) sigma : 0.0f;
+      s->dots[i].theta = (sigma > 0.0) ? mp_randn(s) * (float) sigma : 0.0f;
     }
   }
   return(TCL_OK);
@@ -1914,7 +2005,7 @@ static int motionpatchMaskScaleCmd(ClientData clientData, Tcl_Interp *interp,
  *       length num_dots):
  *         dot_x, dot_y, dot_theta, dot_coherent
  *       Group-level scalar columns:
- *         num_dots
+ *         num_dots, dot_seed
  *   motionpatch_logClear <patch>
  *       free buffers, reset state. Equivalent to logEnd + dispose.
  */
@@ -2191,10 +2282,12 @@ static int motionpatchLogExportCmd(ClientData clientData, Tcl_Interp *interp,
 
   /* Group-level scalars as 1-element columns. lifetime_s is captured
    * per-frame above (the driver may modulate it), so only num_dots
-   * needs a scalar entry here. */
+   * and the dot seed need a scalar entry here. */
   {
     int nd = N;
+    int seed = (int) s->dot_seed;
     dfuAddDynGroupExistingList(dg, "num_dots", makeDLFromInts(1, &nd));
+    dfuAddDynGroupExistingList(dg, "dot_seed", makeDLFromInts(1, &seed));
   }
 
   return tclPutGroup(interp, dg);
@@ -2266,10 +2359,10 @@ int motionpatchShaderCreate(Tcl_Interp *interp)
     "  else if (mode == 3) { alpha *= (1.0 - ch); }"
     "}"
     "void main () {"
-    " vec2 tc = (texcoord - 0.5 - maskOffset) / maskScale;"
+    " vec2 tc = texcoord - 0.5 - maskOffset;"
     " float c = cos(maskRotation);"
     " float s = sin(maskRotation);"
-    " vec2 rotated = vec2(c * tc.x - s * tc.y, s * tc.x + c * tc.y) + 0.5;"
+    " vec2 rotated = vec2(c * tc.x - s * tc.y, s * tc.x + c * tc.y) / maskScale + 0.5;"
     " float texAlpha;"
     " vec3 texColor;"
     " if (any(lessThan(rotated, vec2(0.0))) || any(greaterThan(rotated, vec2(1.0)))) {"
@@ -2377,7 +2470,8 @@ int Motionpatch_Init(Tcl_Interp *interp)
 
   motionpatchShaderCreate(interp);
 
-  srand(time(NULL));
+  srand(time(NULL));	/* not for the dots (see mp_rand): other modules
+				 * that call rand() may count on it */
   
   Tcl_CreateCommand(interp, "motionpatch", (Tcl_CmdProc *) motionpatchCmd, 
 		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
@@ -2443,6 +2537,9 @@ int Motionpatch_Init(Tcl_Interp *interp)
 		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
   Tcl_CreateCommand(interp, "motionpatch_refreshPositions",
 		    (Tcl_CmdProc *) motionpatchRefreshPositionsCmd,
+		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
+  Tcl_CreateCommand(interp, "motionpatch_dotSeed",
+		    (Tcl_CmdProc *) motionpatchDotSeedCmd,
 		    (ClientData) OBJList, (Tcl_CmdDeleteProc *) NULL);
   Tcl_CreateCommand(interp, "motionpatch_masksoftness",
 		    (Tcl_CmdProc *) motionpatchMaskSoftnessCmd,
